@@ -9,7 +9,7 @@ from ddgs import DDGS
 
 # --- CONFIGURATION ---
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-MODELE_IA = "qwen-2.5-32b"
+MODELE_IA = "llama-3.3-70b-versatile"
 VOIX_JARVIS = "en-GB-ThomasNeural"
 PITCH_VOIX = "-3Hz"
 FICHIER_MEMOIRE = "jarvis_memory.json"
