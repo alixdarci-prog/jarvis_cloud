@@ -65,7 +65,7 @@ def deep_web_search(query: str) -> str:
         return f"Erreur de recherche web : {e}"
 
 def open_mobile_app(app_name: str, parameter: str = "") -> str:
-    """Génère un lien d'ouverture directe d'application mobile (WhatsApp, Maps, Waze, Spotify, YouTube, Gmail, Calendar, Phone)."""
+    """Génère un lien d'ouverture directe d'application mobile (WhatsApp, Maps, Waze, Spotify, YouTube, Gmail, Calendar, Phone, Instagram, Naolib, Famileo, Dinsey_plus)."""
     app_clean = app_name.lower().strip()
     param_enc = urllib.parse.quote(parameter)
     links = {
@@ -76,6 +76,11 @@ def open_mobile_app(app_name: str, parameter: str = "") -> str:
         "youtube": f"https://www.youtube.com/results?search_query={param_enc}" if parameter else "youtube://",
         "gmail": f"mailto:?subject={param_enc}",
         "calendar": "https://calendar.google.com/",
+        "Instagram": "[https://www.instagram.com/](https://www.instagram.com/)",
+        "Naolib" : "intent://#Intent;package=fr.tan.android;end",
+        "Famileo": "intent://#Intent;package=com.famileo.app;end",
+        "Dinsey_plus":f"[https://www.disneyplus.com/search/](https://www.disneyplus.com/search/){param_enc}" if parameter else "[https://www.disneyplus.com/](https://www.disneyplus.com/)"
+        "Google Drive": "[https://drive.google.com/](https://drive.google.com/)"
         "phone": f"tel:{parameter}" if parameter else "tel:"
     }
     url = links.get(app_clean, f"https://www.google.com/search?q={urllib.parse.quote(app_name + ' ' + parameter)}")
