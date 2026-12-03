@@ -80,7 +80,7 @@ def open_mobile_app(app_name: str, parameter: str = "") -> str:
         "Naolib" : "intent://#Intent;package=fr.tan.android;end",
         "Famileo": "intent://#Intent;package=com.famileo.app;end",
         "Dinsey_plus":f"[https://www.disneyplus.com/search/](https://www.disneyplus.com/search/){param_enc}" if parameter else "[https://www.disneyplus.com/](https://www.disneyplus.com/)"
-        "Google Drive": "[https://drive.google.com/](https://drive.google.com/)"
+        "Google_Drive": "[https://drive.google.com/](https://drive.google.com/)"
         "phone": f"tel:{parameter}" if parameter else "tel:"
     }
     url = links.get(app_clean, f"https://www.google.com/search?q={urllib.parse.quote(app_name + ' ' + parameter)}")
