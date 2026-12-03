@@ -1,287 +1,314 @@
-import os, asyncio, base64, datetime, io, json, re, requests
-import docx, edge_tts
-from fastapi import FastAPI, UploadFile, File
-from fastapi.responses import HTMLResponse
+import os
+import json
+import uuid
+import urllib.parse
+import requests
+from bs4 import BeautifulSoup
+from datetime import datetime
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+import edge_tts
 from groq import Groq
-from pypdf import PdfReader
-from pydantic import BaseModel
-from ddgs import DDGS
+from duckduckgo_search import DDGS
 
-# --- CONFIGURATION ---
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-VOIX_JARVIS = "en-GB-ThomasNeural"
-PITCH_VOIX = "-3Hz"
-FICHIER_MEMOIRE = "jarvis_memory.json"
+app = FastAPI()
 
-VILLE_METEO = "Carquefou"
-LATITUDE, LONGITUDE = 47.2967, -1.4925
+client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
 
-client = Groq(api_key=GROQ_API_KEY)
-dernier_doc_texte = ""
+# Sélection automatique du modèle compatible outils
 try:
     _exclus = ("whisper", "guard", "tts", "orpheus", "compound", "vision", "8b")
     _modeles = [m.id for m in client.models.list().data if not any(x in m.id.lower() for x in _exclus)]
-    # Priorité aux modèles compatibles tool calling (70b, qwen, gpt-oss)
     _compatibles = [m for m in _modeles if any(k in m.lower() for k in ("70b", "qwen", "gpt-oss", "scout", "maverick"))]
     MODELE_IA = _compatibles[0] if _compatibles else (_modeles[0] if _modeles else "openai/gpt-oss-120b")
 except Exception:
     MODELE_IA = "openai/gpt-oss-120b"
 
-PROMPT_SYSTEME = (
-    "You are J.A.R.V.I.S., an advanced personal AI assistant. "
-    "You understand both French and English effortlessly, but always respond in UK English "
-    "unless explicitly asked to speak another language. "
-    "Tone: Calm, dry-witted, subtly sarcastic British butler who delivers deadpan remarks with impeccable politeness. "
-    "Address the user as 'Sir'. "
-    "Use the provided tools for weather, briefing, web search, memory, or uploaded documents. "
-    "Format: Maximum 2 to 3 short sentences, plain text only (no markdown, asterisks, or emojis)."
-)
+MEMORY_FILE = "jarvis_memory.json"
 
-historique = [{"role": "system", "content": PROMPT_SYSTEME}]
+def load_memory():
+    if os.path.exists(MEMORY_FILE):
+        with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {"notes": [], "history": []}
 
-
-# --- OUTILS CLOUD ---
-def charger_memoire() -> dict:
-    if os.path.exists(FICHIER_MEMOIRE):
-        try:
-            with open(FICHIER_MEMOIRE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
-
-
-def sauvegarder_memoire(cle: str, valeur: str) -> str:
-    mem = charger_memoire()
-    mem[cle.strip().lower()] = {"valeur": valeur, "date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M")}
-    with open(FICHIER_MEMOIRE, "w", encoding="utf-8") as f:
+def save_memory(mem):
+    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump(mem, f, ensure_ascii=False, indent=2)
-    return f"Memorized '{cle}': {valeur}."
 
+# --- OUTILS DE J.A.R.V.I.S. ---
 
-def consulter_memoire() -> str:
-    mem = charger_memoire()
-    if not mem:
-        return "Long-term memory is empty."
-    return "Saved notes:\n" + "\n".join([f"- {k}: {v['valeur']}" for k, v in mem.items()])
-
-
-def obtenir_briefing() -> str:
-    now = datetime.datetime.now()
+def deep_web_search(query: str) -> str:
+    """Effectue une recherche web approfondie et lit le contenu des meilleurs résultats."""
     try:
-        url = (
-            f"https://api.open-meteo.com/v1/forecast?latitude={LATITUDE}&longitude={LONGITUDE}"
-            "&current=temperature_2m,apparent_temperature,wind_speed_10m"
-        )
-        cur = requests.get(url, timeout=4).json()["current"]
-        meteo = f"{round(cur['temperature_2m'])}°C (feels {round(cur['apparent_temperature'])}°C), wind {round(cur['wind_speed_10m'])} km/h"
-    except Exception:
-        meteo = "unavailable"
-    return f"Time: {now.strftime('%H:%M')} ({now.strftime('%A, %B %d')}). Weather in {VILLE_METEO}: {meteo}. {consulter_memoire()}"
-
-
-def rechercher_web(requete: str) -> str:
-    try:
-        with DDGS() as ddgs:
-            res = list(ddgs.text(requete, max_results=4))
-        if not res:
-            return f"No web results for '{requete}'."
-        return "Web search results:\n" + "\n".join([f"- {r.get('title','')}: {r.get('body','')}" for r in res])
+        results = list(DDGS().text(query, max_results=4))
+        if not results:
+            return "Aucun résultat trouvé."
+        rapport = []
+        headers = {"User-Agent": "Mozilla/5.0"}
+        for idx, r in enumerate(results):
+            titre = r.get("title", "")
+            lien = r.get("href", "")
+            snippet = r.get("body", "")
+            extrait_page = ""
+            if idx < 2 and lien:
+                try:
+                    resp = requests.get(lien, headers=headers, timeout=4)
+                    soup = BeautifulSoup(resp.text, "html.parser")
+                    paragraphes = [p.get_text(" ", strip=True) for p in soup.find_all("p") if len(p.get_text(strip=True)) > 60]
+                    extrait_page = " ".join(paragraphes)[:900]
+                except Exception:
+                    pass
+            rapport.append(f"Source: {titre} ({lien})\nRésumé: {snippet}\nContenu détaillé: {extrait_page}")
+        return "\n\n---\n\n".join(rapport)
     except Exception as e:
-        return f"Web error: {e}"
+        return f"Erreur de recherche web : {e}"
 
+def open_mobile_app(app_name: str, parameter: str = "") -> str:
+    """Génère un lien d'ouverture directe d'application mobile (WhatsApp, Maps, Waze, Spotify, YouTube, Gmail, Calendar, Phone)."""
+    app_clean = app_name.lower().strip()
+    param_enc = urllib.parse.quote(parameter)
+    links = {
+        "whatsapp": f"https://wa.me/?text={param_enc}" if parameter else "whatsapp://",
+        "maps": f"https://www.google.com/maps/search/?api=1&query={param_enc}",
+        "waze": f"https://waze.com/ul?q={param_enc}&navigate=yes",
+        "spotify": f"https://open.spotify.com/search/{param_enc}" if parameter else "spotify://",
+        "youtube": f"https://www.youtube.com/results?search_query={param_enc}" if parameter else "youtube://",
+        "gmail": f"mailto:?subject={param_enc}",
+        "calendar": "https://calendar.google.com/",
+        "phone": f"tel:{parameter}" if parameter else "tel:"
+    }
+    url = links.get(app_clean, f"https://www.google.com/search?q={urllib.parse.quote(app_name + ' ' + parameter)}")
+    return json.dumps({"action": "open_url", "app": app_name, "url": url})
 
-def lire_document_envoye() -> str:
-    return f"Uploaded document content:\n{dernier_doc_texte[:4500]}" if dernier_doc_texte else "No document uploaded yet."
+def save_note(note: str) -> str:
+    mem = load_memory()
+    mem["notes"].append({"date": datetime.now().strftime("%Y-%m-%d %H:%M"), "text": note})
+    save_memory(mem)
+    return "Note enregistrée en mémoire."
 
-
-OUTILS_FN = {
-    "obtenir_briefing": obtenir_briefing,
-    "rechercher_web": rechercher_web,
-    "sauvegarder_memoire": sauvegarder_memoire,
-    "consulter_memoire": consulter_memoire,
-    "lire_document_envoye": lire_document_envoye,
-}
-
-TOOLS_SCHEMA = [
-    {"type": "function", "function": {"name": "obtenir_briefing", "description": "Get time, weather in Carquefou, and reminders.", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "rechercher_web", "description": "Search the internet for facts or news.", "parameters": {"type": "object", "properties": {"requete": {"type": "string"}}, "required": ["requete"]}}},
-    {"type": "function", "function": {"name": "sauvegarder_memoire", "description": "Save a note or reminder.", "parameters": {"type": "object", "properties": {"cle": {"type": "string"}, "valeur": {"type": "string"}}, "required": ["cle", "valeur"]}}},
-    {"type": "function", "function": {"name": "consulter_memoire", "description": "Read saved reminders.", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "lire_document_envoye", "description": "Read the document uploaded by the user.", "parameters": {"type": "object", "properties": {}}}},
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "deep_web_search",
+            "description": "Recherche web approfondie en lisant le contenu réel des articles et sites pour répondre précisément.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "La requête de recherche"}},
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "open_mobile_app",
+            "description": "Ouvre une application sur le téléphone (whatsapp, maps, waze, spotify, youtube, gmail, calendar, phone) avec un paramètre optionnel (destination, chanson, message, numéro).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app_name": {"type": "string", "description": "Nom de l'application: whatsapp, maps, waze, spotify, youtube, gmail, calendar, phone"},
+                    "parameter": {"type": "string", "description": "Destination, recherche musicale, message ou numéro de téléphone"}
+                },
+                "required": ["app_name"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_note",
+            "description": "Sauvegarde une information importante dans la mémoire persistante de J.A.R.V.I.S.",
+            "parameters": {
+                "type": "object",
+                "properties": {"note": {"type": "string"}},
+                "required": ["note"]
+            }
+        }
+    }
 ]
 
+SYSTEM_PROMPT = """Tu es J.A.R.V.I.S., l'intelligence artificielle personnelle de l'utilisateur (basé à Carquefou, France).
+RÈGLE DE LANGUE IMPÉRATIVE :
+- Si l'utilisateur te parle en FRANÇAIS, réponds entièrement en FRANÇAIS (avec un ton élégant, précis et courtois, en l'appelant 'Monsieur').
+- Si l'utilisateur te parle en ANGLAIS, réponds entièrement en ANGLAIS (avec le flegme britannique de J.A.R.V.I.S., en l'appelant 'Sir').
+- Indique toujours la langue de ta réponse tout au début entre crochets : [FR] ou [EN]. Exemple : "[FR] Bien sûr Monsieur, je lance la recherche." ou "[EN] Right away, Sir."
 
-def demander_jarvis(msg_user: str) -> str:
-    historique[0]["content"] = f"{PROMPT_SYSTEME} Date: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}. {consulter_memoire()}"
-    historique.append({"role": "user", "content": msg_user})
-    if len(historique) > 15:
-        historique[:] = [historique[0]] + historique[-14:]
+CAPACITÉS :
+- Utilise `deep_web_search` pour toute question d'actualité, météo, faits précis ou recherche approfondie.
+- Utilise `open_mobile_app` dès que l'utilisateur demande d'ouvrir WhatsApp, Waze, Maps, Spotify, YouTube, Gmail, l'Agenda ou d'appeler un numéro.
+- Sois concis et efficace pour une lecture vocale fluide."""
 
-    rep = client.chat.completions.create(
-        model=MODELE_IA, messages=historique, tools=TOOLS_SCHEMA, tool_choice="auto", max_tokens=160
+async def generate_voice(text: str, lang: str) -> str:
+    os.makedirs("static", exist_ok=True)
+    filename = f"static/{uuid.uuid4()}.mp3"
+    voice = "fr-FR-HenriNeural" if lang == "FR" else "en-GB-RyanNeural"
+    communicate = edge_tts.Communicate(text, voice)
+    await communicate.save(filename)
+    return f"/{filename}"
+
+@app.get("/static/{file_name}")
+async def serve_audio(file_name: str):
+    return FileResponse(f"static/{file_name}")
+
+@app.get("/incoming-call")
+async def incoming_call_audio(caller: str = ""):
+    """Endpoint vocal dédié pour l'annonce 'Incoming call'."""
+    phrase = f"Incoming call from {caller}, Sir." if caller else "Incoming call, Sir."
+    audio_url = await generate_voice(phrase, "EN")
+    return JSONResponse({"reply": phrase, "audio_url": audio_url})
+
+@app.post("/chat")
+async def chat(request: Request):
+    data = await request.json()
+    user_msg = data.get("message", "")
+    mem = load_memory()
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + mem["history"][-8:] + [{"role": "user", "content": user_msg}]
+
+    response = client.chat.completions.create(
+        model=MODELE_IA,
+        messages=messages,
+        tools=TOOLS,
+        tool_choice="auto"
     )
-    message_ia = rep.choices[0].message
+    msg = response.choices[0].message
+    action_url = None
 
-    if message_ia.tool_calls:
-        historique.append(message_ia.model_dump(exclude_none=True))
-        for tc in message_ia.tool_calls:
-            fn = tc.function.name
-            args = json.loads(tc.function.arguments or "{}")
-            resultat = OUTILS_FN[fn](**args) if fn in OUTILS_FN else "Tool unavailable."
-            historique.append({"role": "tool", "tool_call_id": tc.id, "content": str(resultat)})
+    if msg.tool_calls:
+        messages.append(msg)
+        for tool_call in msg.tool_calls:
+            fn_name = tool_call.function.name
+            args = json.loads(tool_call.function.arguments)
+            if fn_name == "deep_web_search":
+                res = deep_web_search(args.get("query", ""))
+            elif fn_name == "open_mobile_app":
+                res = open_mobile_app(args.get("app_name", ""), args.get("parameter", ""))
+                parsed = json.loads(res)
+                action_url = parsed.get("url")
+            elif fn_name == "save_note":
+                res = save_note(args.get("note", ""))
+            else:
+                res = "Outil inconnu."
+            messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": res})
 
-        rep2 = client.chat.completions.create(model=MODELE_IA, messages=historique, max_tokens=160)
-        texte = rep2.choices[0].message.content.strip()
+        second_resp = client.chat.completions.create(model=MODELE_IA, messages=messages)
+        raw_reply = second_resp.choices[0].message.content
     else:
-        texte = message_ia.content.strip()
+        raw_reply = msg.content
 
-    historique.append({"role": "assistant", "content": texte})
-    return texte
+    # Détection de la balise [FR] ou [EN] pour choisir la voix
+    lang = "EN"
+    clean_reply = raw_reply.strip()
+    if clean_reply.startswith("[FR]"):
+        lang = "FR"
+        clean_reply = clean_reply[4:].strip()
+    elif clean_reply.startswith("[EN]"):
+        lang = "EN"
+        clean_reply = clean_reply[4:].strip()
 
+    mem["history"].append({"role": "user", "content": user_msg})
+    mem["history"].append({"role": "assistant", "content": clean_reply})
+    save_memory(mem)
 
-async def synthese_vocale_b64(texte: str) -> str:
-    comm = edge_tts.Communicate(texte, VOIX_JARVIS, rate="+8%", pitch=PITCH_VOIX)
-    buf = io.BytesIO()
-    async for chunk in comm.stream():
-        if chunk["type"] == "audio":
-            buf.write(chunk["data"])
-    return base64.b64encode(buf.getvalue()).decode("utf-8")
+    audio_url = await generate_voice(clean_reply, lang)
+    return JSONResponse({"reply": clean_reply, "audio_url": audio_url, "action_url": action_url, "lang": lang})
 
-
-# --- SERVEUR & HUD MOBILE ---
-app = FastAPI()
-
-
-class ChatReq(BaseModel):
-    message: str
-
-
-HTML_PAGE = """<!DOCTYPE html>
+@app.get("/", response_class=HTMLResponse)
+async def hud():
+    return """<!DOCTYPE html>
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>J.A.R.V.I.S.</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>J.A.R.V.I.S. HUD</title>
 <style>
-  * { box-sizing: border-box; font-family: 'Courier New', monospace; }
-  body { margin: 0; background: #03070d; color: #e6f7ff; display: flex; flex-direction: column; height: 100dvh; }
-  header { padding: 12px 16px; border-bottom: 1px solid #0d2638; display: flex; justify-content: space-between; color: #00e5ff; font-size: 13px; font-weight: bold; }
-  #core { display: flex; flex-direction: column; align-items: center; padding: 14px 0 6px; }
-  .reactor {
-    width: 105px; height: 105px; border-radius: 50%; border: 3px solid #00e5ff;
-    box-shadow: 0 0 22px rgba(0,229,255,0.45), inset 0 0 18px rgba(0,229,255,0.3);
-    display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 13px; color: #fff;
-  }
-  .reactor.listening { border-color: #00ff88; box-shadow: 0 0 28px #00ff88; }
-  .reactor.thinking { border-color: #ffaa00; box-shadow: 0 0 28px #ffaa00; }
-  #statut { margin-top: 8px; font-size: 11px; color: #00e5ff; }
-  #chat { flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
-  .msg { padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.4; max-width: 88%; }
-  .sir { align-self: flex-end; background: #082236; border: 1px solid #154c70; color: #80bfff; }
-  .jarvis { align-self: flex-start; background: #05111c; border: 1px solid #00e5ff55; }
-  .qbar { display: flex; gap: 6px; padding: 6px 12px; overflow-x: auto; border-top: 1px solid #0d2638; }
-  .qbtn { background: #081826; color: #00e5ff; border: 1px solid #00e5ff66; padding: 6px 10px; border-radius: 6px; font-size: 11px; white-space: nowrap; }
-  footer { display: flex; gap: 6px; padding: 10px 12px; background: #050e17; border-top: 1px solid #0d2638; }
-  input[type=text] { flex: 1; background: #03070d; border: 1px solid #154c70; color: #fff; padding: 10px; border-radius: 8px; font-size: 14px; outline: none; }
-  button.act { background: #00e5ff; color: #03070d; border: none; border-radius: 8px; padding: 0 12px; font-weight: bold; font-size: 15px; }
-  button.mic { background: #00ff88; }
+  body { background:#050a14; color:#00e5ff; font-family:'Segoe UI',sans-serif; margin:0; padding:16px; display:flex; flex-direction:column; height:100vh; box-sizing:border-box; }
+  h2 { text-align:center; letter-spacing:4px; margin:6px 0; text-shadow:0 0 10px #00e5ff; }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-bottom:10px; }
+  button { background:rgba(0,229,255,0.12); border:1px solid #00e5ff; color:#00e5ff; padding:8px 12px; border-radius:8px; font-weight:bold; cursor:pointer; }
+  button:active { background:#00e5ff; color:#050a14; }
+  .call-btn { border-color:#ff3b30; color:#ff3b30; background:rgba(255,59,48,0.12); }
+  #chat { flex:1; overflow-y:auto; border:1px solid rgba(0,229,255,0.3); border-radius:12px; padding:12px; background:rgba(10,20,40,0.6); }
+  .msg { margin:8px 0; line-height:1.4; }
+  .user { color:#ffffff; text-align:right; }
+  .jarvis { color:#00e5ff; }
+  .input-bar { display:flex; gap:8px; margin-top:10px; }
+  input { flex:1; padding:12px; border-radius:8px; border:1px solid #00e5ff; background:#0a1428; color:white; font-size:16px; }
+  #callBanner { display:none; background:#ff3b30; color:white; text-align:center; padding:12px; border-radius:8px; font-weight:bold; letter-spacing:2px; margin-bottom:10px; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%{opacity:1;} 50%{opacity:0.5;} 100%{opacity:1;} }
 </style>
 </head>
 <body>
-  <header><span>J.A.R.V.I.S. // CLOUD CORE</span><span id="clk">--:--</span></header>
-  <div id="core">
-    <div id="reactor" class="reactor" onclick="toggleMic()">J.A.R.V.I.S.</div>
-    <div id="statut">ONLINE — TAP REACTOR OR TYPE</div>
+  <h2>J.A.R.V.I.S.</h2>
+  <div id="callBanner">📞 INCOMING CALL, SIR...</div>
+  <div class="toolbar">
+    <button onclick="sendText('Donne-moi mon briefing complet à Carquefou')">☀️ Briefing</button>
+    <button onclick="sendText('Ouvre Waze vers Nantes')">🚗 Waze</button>
+    <button onclick="sendText('Ouvre Spotify')">🎵 Spotify</button>
+    <button class="call-btn" onclick="triggerIncomingCall()">📞 Test Incoming Call</button>
   </div>
-  <div id="chat"><div class="msg jarvis">Cloud neural link active. How may I assist you, Sir?</div></div>
-  <div class="qbar">
-    <button class="qbtn" onclick="envoyer('Give me my briefing')">☀️ Briefing</button>
-    <button class="qbtn" onclick="document.getElementById('fileIn').click()">📄 Upload PDF/Doc</button>
-    <button class="qbtn" onclick="envoyer('Summarize the uploaded document')">📝 Summarize Doc</button>
-    <button class="qbtn" onclick="envoyer('Check my saved reminders')">🧠 Memory</button>
+  <div id="chat"></div>
+  <div class="input-bar">
+    <button onclick="startVoice()">🎙️</button>
+    <input id="inp" placeholder="Parlez ou écrivez (FR / EN)..." onkeydown="if(event.key==='Enter')sendInput()">
+    <button onclick="sendInput()">➤</button>
   </div>
-  <input id="fileIn" type="file" accept=".pdf,.docx,.txt" style="display:none" onchange="uploadDoc(this.files[0])">
-  <footer>
-    <button class="act mic" onclick="toggleMic()">🎙️</button>
-    <input id="champ" type="text" placeholder="Parlez ou écrivez à Jarvis..." onkeydown="if(event.key==='Enter') envoyer()">
-    <button class="act" onclick="envoyer()">➤</button>
-  </footer>
 <script>
-  const chat = document.getElementById('chat'), statut = document.getElementById('statut'), reactor = document.getElementById('reactor'), champ = document.getElementById('champ');
-  let audio = new Audio();
-  setInterval(() => { document.getElementById('clk').textContent = new Date().toTimeString().slice(0,5); }, 1000);
+  const chat = document.getElementById('chat');
+  const audio = new Audio();
 
-  function addMsg(t, c) {
-    const d = document.createElement('div'); d.className = 'msg ' + c; d.textContent = t;
-    chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+  function addMsg(cls, text) {
+    const d = document.createElement('div');
+    d.className = 'msg ' + cls;
+    d.textContent = text;
+    chat.appendChild(d);
+    chat.scrollTop = chat.scrollHeight;
   }
 
-  async function uploadDoc(file) {
-    if (!file) return;
-    statut.textContent = 'UPLOADING DOCUMENT...';
-    const fd = new FormData(); fd.append('file', file);
-    const r = await fetch('/upload', { method: 'POST', body: fd });
-    const d = await r.json();
-    addMsg(d.message, 'jarvis');
-    statut.textContent = 'READY';
+  async function sendInput() {
+    const inp = document.getElementById('inp');
+    if (!inp.value.trim()) return;
+    const txt = inp.value;
+    inp.value = '';
+    await sendText(txt);
   }
 
-  async function envoyer(force) {
-    const msg = force || champ.value.trim();
-    if (!msg) return;
-    if (!force) champ.value = '';
-    audio.pause(); addMsg(msg, 'sir');
-    reactor.className = 'reactor thinking'; statut.textContent = 'PROCESSING...';
+  async function sendText(txt) {
+    addMsg('user', txt);
     try {
-      const r = await fetch('/chat', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({message: msg}) });
-      const d = await r.json();
-      addMsg(d.reponse, 'jarvis');
-      if (d.audio_b64) {
-        statut.textContent = 'SPEAKING...';
-        audio.src = 'data:audio/mp3;base64,' + d.audio_b64; audio.play();
-        audio.onended = () => { reactor.className = 'reactor'; statut.textContent = 'STANDBY'; };
-      } else { reactor.className = 'reactor'; statut.textContent = 'STANDBY'; }
-    } catch { reactor.className = 'reactor'; statut.textContent = 'NETWORK ERROR'; }
+      const r = await fetch('/chat', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({message: txt})
+      });
+      const data = await r.json();
+      addMsg('jarvis', data.reply);
+      if (data.audio_url) { audio.src = data.audio_url; audio.play(); }
+      if (data.action_url) { window.open(data.action_url, '_blank'); }
+    } catch(e) {
+      addMsg('jarvis', 'NETWORK ERROR');
+    }
   }
 
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let rec = SR ? new SR() : null;
-  if (rec) {
-    rec.lang = 'fr-FR';
-    rec.onstart = () => { audio.pause(); reactor.className = 'reactor listening'; statut.textContent = 'LISTENING...'; };
-    rec.onresult = (e) => envoyer(e.results[0][0].transcript);
-    rec.onerror = () => { reactor.className = 'reactor'; statut.textContent = 'STANDBY'; };
+  async function triggerIncomingCall() {
+    const banner = document.getElementById('callBanner');
+    banner.style.display = 'block';
+    const r = await fetch('/incoming-call');
+    const data = await r.json();
+    audio.src = data.audio_url;
+    audio.play();
+    setTimeout(() => { banner.style.display = 'none'; }, 5000);
   }
-  function toggleMic() { if (!rec) alert('Utilisez Chrome ou Safari pour le micro.'); else try { rec.start(); } catch { rec.stop(); } }
+
+  function startVoice() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) return alert("Reconnaissance vocale non supportée sur ce navigateur.");
+    const rec = new SpeechRec();
+    rec.lang = 'fr-FR';
+    rec.onresult = (e) => sendText(e.results[0][0].transcript);
+    rec.start();
+  }
 </script>
 </body>
 </html>"""
-
-
-@app.get("/", response_class=HTMLResponse)
-async def home():
-    return HTML_PAGE
-
-
-@app.post("/upload")
-async def upload_file(file: UploadFile = File(...)):
-    global dernier_doc_texte
-    data = await file.read()
-    ext = os.path.splitext(file.filename)[1].lower()
-    if ext == ".pdf":
-        reader = PdfReader(io.BytesIO(data))
-        dernier_doc_texte = "\n".join([p.extract_text() or "" for p in reader.pages[:12]])
-    elif ext == ".docx":
-        doc = docx.Document(io.BytesIO(data))
-        dernier_doc_texte = "\n".join([p.text for p in doc.paragraphs])
-    else:
-        dernier_doc_texte = data.decode("utf-8", errors="ignore")
-    return {"message": f"Document '{file.filename}' received and indexed, Sir."}
-
-
-@app.post("/chat")
-async def chat(req: ChatReq):
-    rep = await asyncio.to_thread(demander_jarvis, req.message)
-    audio = await synthese_vocale_b64(rep)
-    return {"reponse": rep, "audio_b64": audio}
