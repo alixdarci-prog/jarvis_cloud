@@ -76,11 +76,13 @@ def open_mobile_app(app_name: str, parameter: str = "") -> str:
         "youtube": f"https://www.youtube.com/results?search_query={param_enc}" if parameter else "youtube://",
         "gmail": f"mailto:?subject={param_enc}",
         "calendar": "https://calendar.google.com/",
-        "instagram": "https://www.instagram.com/(https://www.instagram.com/)",
-        "naolib" : "intent://#Intent;package=fr.tan.android;end",
+        "calendrier": "https://calendar.google.com/",
+        "instagram": f"https://www.instagram.com/{param_enc}" if parameter else "https://www.instagram.com/",
+        "naolib": "intent://#Intent;package=fr.tan.android;end",
         "famileo": "intent://#Intent;package=com.famileo.app;end",
-        "dinsey_plus": f"https://www.disneyplus.com/search/(https://www.disneyplus.com/search/){param_enc}" if parameter else "https://www.disneyplus.com/(https://www.disneyplus.com/)",
-        "google_drive": "https://drive.google.com/(https://drive.google.com/)",
+        "disney_plus": f"https://www.disneyplus.com/search/{param_enc}" if parameter else "https://www.disneyplus.com/",
+        "disney+": f"https://www.disneyplus.com/search/{param_enc}" if parameter else "https://www.disneyplus.com/",
+        "google_drive": "https://drive.google.com/",
         "phone": f"tel:{parameter}" if parameter else "tel:"
     }
     url = links.get(app_clean, f"https://www.google.com/search?q={urllib.parse.quote(app_name + ' ' + parameter)}")
@@ -290,7 +292,9 @@ async def hud():
       const data = await r.json();
       addMsg('jarvis', data.reply);
       if (data.audio_url) { audio.src = data.audio_url; audio.play(); }
-      if (data.action_url) { window.open(data.action_url, '_blank'); }
+      if (data.action_url) {
+        window.location.href = data.action_url;
+      }
     } catch(e) {
       addMsg('jarvis', 'NETWORK ERROR');
     }
