@@ -9,7 +9,6 @@ from ddgs import DDGS
 
 # --- CONFIGURATION ---
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-MODELE_IA = "llama-3.1-8b-instant"
 VOIX_JARVIS = "en-GB-ThomasNeural"
 PITCH_VOIX = "-3Hz"
 FICHIER_MEMOIRE = "jarvis_memory.json"
@@ -19,6 +18,12 @@ LATITUDE, LONGITUDE = 47.2967, -1.4925
 
 client = Groq(api_key=GROQ_API_KEY)
 dernier_doc_texte = ""
+# Sélection automatique du premier modèle disponible sur ton compte Groq
+try:
+    _modeles = [m.id for m in client.models.list().data if "whisper" not in m.id and "guard" not in m.id and "tts" not in m.id]
+    MODELE_IA = _modeles[0] if _modeles else "openai/gpt-oss-20b"
+except Exception:
+    MODELE_IA = "openai/gpt-oss-20b"
 
 PROMPT_SYSTEME = (
     "You are J.A.R.V.I.S., an advanced personal AI assistant. "
