@@ -19,9 +19,11 @@ LATITUDE, LONGITUDE = 47.2967, -1.4925
 client = Groq(api_key=GROQ_API_KEY)
 dernier_doc_texte = ""
 try:
-    _exclus = ("whisper", "guard", "tts", "orpheus", "compound")
+    _exclus = ("whisper", "guard", "tts", "orpheus", "compound", "vision", "8b")
     _modeles = [m.id for m in client.models.list().data if not any(x in m.id.lower() for x in _exclus)]
-    MODELE_IA = _modeles[0] if _modeles else "openai/gpt-oss-120b"
+    # Priorité aux modèles compatibles tool calling (70b, qwen, gpt-oss)
+    _compatibles = [m for m in _modeles if any(k in m.lower() for k in ("70b", "qwen", "gpt-oss", "scout", "maverick"))]
+    MODELE_IA = _compatibles[0] if _compatibles else (_modeles[0] if _modeles else "openai/gpt-oss-120b")
 except Exception:
     MODELE_IA = "openai/gpt-oss-120b"
 
