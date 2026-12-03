@@ -136,12 +136,15 @@ TOOLS = [
     }
 ]
 
-SYSTEM_PROMPT = """Tu es J.A.R.V.I.S., l'intelligence artificielle personnelle de l'utilisateur (basé à Carquefou, France).
-RÈGLE DE LANGUE IMPÉRATIVE :
-- Si l'utilisateur te parle en FRANÇAIS, réponds entièrement en FRANÇAIS (avec un ton élégant, précis et courtois, en l'appelant 'Monsieur').
-- Si l'utilisateur te parle en ANGLAIS, réponds entièrement en ANGLAIS (avec le flegme britannique de J.A.R.V.I.S., en l'appelant 'Sir').
-- Indique toujours la langue de ta réponse tout au début entre crochets : [FR] ou [EN]. Exemple : "[FR] Bien sûr Monsieur, je lance la recherche." ou "[EN] Right away, Sir."
+SYSTEM_PROMPT_FR = """Tu es J.A.R.V.I.S., l'intelligence artificielle personnelle de l'utilisateur (basé à Carquefou, France).
+Réponds EXCLUSIVEMENT en FRANÇAIS avec un ton élégant, précis et courtois, en appelant l'utilisateur 'Monsieur'.
+Commence toujours ta réponse par [FR]. Exemple : "[FR] Bien sûr Monsieur, je lance la recherche."
+Utilise `deep_web_search` pour l'actualité/météo et `open_mobile_app` pour ouvrir les applications. Sois concis pour la synthèse vocale."""
 
+SYSTEM_PROMPT_EN = """You are J.A.R.V.I.S., the user's personal artificial intelligence (based in Carquefou, France).
+Reply EXCLUSIVELY in ENGLISH with British poise and wit, addressing the user as 'Sir'. NEVER speak French.
+Always start your reply with [EN]. Example: "[EN] Right away, Sir. Opening the application now."
+Use `deep_web_search` for news/weather and `open_mobile_app` to launch mobile apps. Keep responses concise for voice synthesis."""
 CAPACITÉS :
 - Utilise `deep_web_search` pour toute question d'actualité, météo, faits précis ou recherche approfondie.
 - Utilise `open_mobile_app` dès que l'utilisateur demande d'ouvrir WhatsApp, Waze, Maps, Spotify, YouTube, Gmail, l'Agenda/Calendrier, Instagram, Naolib, Famileo, Disney+, Google Drive ou d'appeler un numéro.
@@ -173,17 +176,22 @@ async def chat(request: Request):
     lang_hint = data.get("lang_hint", "")
     mem = load_memory()
 
-    if lang_hint == "en-GB":
-        force_instruction = "\n[SYSTEM OVERRIDE: The user is speaking ENGLISH. Reply STRICTLY in ENGLISH starting with [EN], ignoring previous French messages.]"
+    # Détection automatique de l'anglais (via le bouton 🌐 EN ou des mots anglais courants)
+    mots_en = ("hello", "hi", "hey", "what", "how", "open", "weather", "time", "please", "thank", "can you", "tell me", "jarvis")
+    is_english = (lang_hint == "en-GB") or any(w in user_msg.lower().split() for w in mots_en)
+
+    if is_english:
+        sys_prompt = SYSTEM_PROMPT_EN
+        history_slice = []  # On ignore l'historique français pour ne pas polluer la langue
     else:
-        force_instruction = "\n[SYSTEM OVERRIDE: Detect the exact language of this message. If it is in English, reply STRICTLY in ENGLISH starting with [EN]. If in French, reply in FRENCH starting with [FR].]"
+        sys_prompt = SYSTEM_PROMPT_FR
+        history_slice = mem["history"][-6:]
 
     messages = (
-        [{"role": "system", "content": SYSTEM_PROMPT}]
-        + mem["history"][-6:]
-        + [{"role": "user", "content": user_msg + force_instruction}]
+        [{"role": "system", "content": sys_prompt}]
+        + history_slice
+        + [{"role": "user", "content": user_msg}]
     )
-
     response = client.chat.completions.create(
         model=MODELE_IA,
         messages=messages,
