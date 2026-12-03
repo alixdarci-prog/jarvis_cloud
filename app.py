@@ -65,7 +65,7 @@ def deep_web_search(query: str) -> str:
         return f"Erreur de recherche web : {e}"
 
 def open_mobile_app(app_name: str, parameter: str = "") -> str:
-    """Génère un lien d'ouverture directe d'application mobile (WhatsApp, Maps, Waze, Spotify, YouTube, Gmail, Calendar, Phone, Instagram, Naolib, Famileo, Dinsey_plus, Google_Drive)."""
+    """Génère un lien d'ouverture directe d'application mobile."""
     app_clean = app_name.lower().strip()
     param_enc = urllib.parse.quote(parameter)
     links = {
@@ -111,11 +111,11 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "open_mobile_app",
-            "description": "Ouvre une application sur le téléphone (whatsapp, maps, waze, spotify, youtube, gmail, calendar, phone) avec un paramètre optionnel (destination, chanson, message, numéro).",
+            "description": "Ouvre une application sur le téléphone (whatsapp, maps, waze, spotify, youtube, gmail, calendar, calendrier, instagram, naolib, famileo, disney_plus, google_drive, phone) avec un paramètre optionnel.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "app_name": {"type": "string", "description": "Nom de l'application: whatsapp, maps, waze, spotify, youtube, gmail, calendar, phone"},
+                    "app_name": {"type": "string", "description": "Nom de l'application en minuscules : whatsapp, maps, waze, spotify, youtube, gmail, calendar, calendrier, instagram, naolib, famileo, disney_plus, google_drive, phone"},
                     "parameter": {"type": "string", "description": "Destination, recherche musicale, message ou numéro de téléphone"}
                 },
                 "required": ["app_name"]
@@ -144,7 +144,7 @@ RÈGLE DE LANGUE IMPÉRATIVE :
 
 CAPACITÉS :
 - Utilise `deep_web_search` pour toute question d'actualité, météo, faits précis ou recherche approfondie.
-- Utilise `open_mobile_app` dès que l'utilisateur demande d'ouvrir WhatsApp, Waze, Maps, Spotify, YouTube, Gmail, l'Agenda ou d'appeler un numéro.
+- Utilise `open_mobile_app` dès que l'utilisateur demande d'ouvrir WhatsApp, Waze, Maps, Spotify, YouTube, Gmail, l'Agenda/Calendrier, Instagram, Naolib, Famileo, Disney+, Google Drive ou d'appeler un numéro.
 - Sois concis et efficace pour une lecture vocale fluide."""
 
 async def generate_voice(text: str, lang: str) -> str:
@@ -170,8 +170,19 @@ async def incoming_call_audio(caller: str = ""):
 async def chat(request: Request):
     data = await request.json()
     user_msg = data.get("message", "")
+    lang_hint = data.get("lang_hint", "")
     mem = load_memory()
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + mem["history"][-8:] + [{"role": "user", "content": user_msg}]
+
+    if lang_hint == "en-GB":
+        force_instruction = "\n[SYSTEM OVERRIDE: The user is speaking ENGLISH. Reply STRICTLY in ENGLISH starting with [EN], ignoring previous French messages.]"
+    else:
+        force_instruction = "\n[SYSTEM OVERRIDE: Detect the exact language of this message. If it is in English, reply STRICTLY in ENGLISH starting with [EN]. If in French, reply in FRENCH starting with [FR].]"
+
+    messages = (
+        [{"role": "system", "content": SYSTEM_PROMPT}]
+        + mem["history"][-6:]
+        + [{"role": "user", "content": user_msg + force_instruction}]
+    )
 
     response = client.chat.completions.create(
         model=MODELE_IA,
@@ -250,6 +261,7 @@ async def hud():
   <h2>J.A.R.V.I.S.</h2>
   <div id="callBanner">📞 INCOMING CALL, SIR...</div>
   <div class="toolbar">
+    <button id="langBtn" onclick="toggleLang()">🌐 FR</button>
     <button onclick="sendText('Donne-moi mon briefing complet à Carquefou')">☀️ Briefing</button>
     <button onclick="sendText('Ouvre Waze vers Nantes')">🚗 Waze</button>
     <button onclick="sendText('Ouvre Spotify')">🎵 Spotify</button>
@@ -264,6 +276,12 @@ async def hud():
 <script>
   const chat = document.getElementById('chat');
   const audio = new Audio();
+  let currentLang = 'fr-FR';
+
+  function toggleLang() {
+    currentLang = (currentLang === 'fr-FR') ? 'en-GB' : 'fr-FR';
+    document.getElementById('langBtn').textContent = (currentLang === 'fr-FR') ? '🌐 FR' : '🌐 EN';
+  }
 
   function addMsg(cls, text) {
     const d = document.createElement('div');
@@ -287,14 +305,12 @@ async def hud():
       const r = await fetch('/chat', {
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({message: txt})
+        body:JSON.stringify({message: txt, lang_hint: currentLang})
       });
       const data = await r.json();
       addMsg('jarvis', data.reply);
       if (data.audio_url) { audio.src = data.audio_url; audio.play(); }
-      if (data.action_url) {
-        window.location.href = data.action_url;
-      }
+      if (data.action_url) { window.location.href = data.action_url; }
     } catch(e) {
       addMsg('jarvis', 'NETWORK ERROR');
     }
@@ -314,7 +330,7 @@ async def hud():
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) return alert("Reconnaissance vocale non supportée sur ce navigateur.");
     const rec = new SpeechRec();
-    rec.lang = 'fr-FR';
+    rec.lang = currentLang;
     rec.onresult = (e) => sendText(e.results[0][0].transcript);
     rec.start();
   }
