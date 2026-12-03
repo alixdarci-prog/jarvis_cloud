@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+python-multipart
+groq
+edge-tts
+ddgs
+requests
+pypdf
+python-docx
