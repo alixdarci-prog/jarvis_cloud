@@ -1,10 +1,11 @@
+Plaintext
 fastapi
 uvicorn
-python-multipart
 groq
 edge-tts
-ddgs
+duckduckgo-search
 requests
 beautifulsoup4
+python-multipart
 pypdf
 python-docx
