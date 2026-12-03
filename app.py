@@ -65,7 +65,7 @@ def deep_web_search(query: str) -> str:
         return f"Erreur de recherche web : {e}"
 
 def open_mobile_app(app_name: str, parameter: str = "") -> str:
-    """Génère un lien d'ouverture directe d'application mobile (WhatsApp, Maps, Waze, Spotify, YouTube, Gmail, Calendar, Phone, Instagram, Naolib, Famileo, Dinsey_plus)."""
+    """Génère un lien d'ouverture directe d'application mobile (WhatsApp, Maps, Waze, Spotify, YouTube, Gmail, Calendar, Phone, Instagram, Naolib, Famileo, Dinsey_plus, Google_Drive)."""
     app_clean = app_name.lower().strip()
     param_enc = urllib.parse.quote(parameter)
     links = {
