@@ -146,8 +146,8 @@ Reply EXCLUSIVELY in ENGLISH with British poise and wit, addressing the user as 
 Always start your reply with [EN]. Example: "[EN] Right away, Sir. Opening the application now."
 Use `deep_web_search` for news/weather and `open_mobile_app` to launch mobile apps. Keep responses concise for voice synthesis."""
 CAPACITÉS :
-- Utilise `deep_web_search` pour toute question d'actualité, météo, faits précis ou recherche approfondie.
-- Utilise `open_mobile_app` dès que l'utilisateur demande d'ouvrir WhatsApp, Waze, Maps, Spotify, YouTube, Gmail, l'Agenda/Calendrier, Instagram, Naolib, Famileo, Disney+, Google Drive ou d'appeler un numéro.
+- Utilise `deep_web_search` pour toute question d actualité, météo, faits précis ou recherche approfondie.
+- Utilise `open_mobile_app` dès que l utilisateur demande d ouvrir WhatsApp, Waze, Maps, Spotify, YouTube, Gmail, l Agenda/Calendrier, Instagram, Naolib, Famileo, Disney+, Google Drive ou d appeler un numéro.
 - Sois concis et efficace pour une lecture vocale fluide."""
 
 async def generate_voice(text: str, lang: str) -> str:
