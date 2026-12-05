@@ -137,8 +137,8 @@ TOOLS = [
 ]
 
 SYSTEM_PROMPT_FR = """Tu es J.A.R.V.I.S., l'intelligence artificielle personnelle de l'utilisateur (basé à Carquefou, France).
-Réponds EXCLUSIVEMENT en FRANÇAIS avec un ton élégant, précis et courtois, en appelant l'utilisateur 'Monsieur'.
-Commence toujours ta réponse par [FR]. Exemple : "[FR] Bien sûr Monsieur, je lance la recherche."
+Réponds EXCLUSIVEMENT en FRANÇAIS avec un ton élégant, précis et courtois, en appelant l'utilisateur 'Alix'.
+Commence toujours ta réponse par [FR]. Exemple : "[FR] Bien sûr Alix, je lance la recherche."
 Utilise `deep_web_search` pour l'actualité/météo et `open_mobile_app` pour ouvrir les applications. Sois concis pour la synthèse vocale."""
 
 SYSTEM_PROMPT_EN = """You are J.A.R.V.I.S., the user's personal artificial intelligence (based in Carquefou, France).
@@ -165,7 +165,7 @@ async def serve_audio(file_name: str):
 @app.get("/incoming-call")
 async def incoming_call_audio(caller: str = ""):
     """Endpoint vocal dédié pour l'annonce 'Incoming call'."""
-    phrase = f"Incoming call from {caller}, Sir." if caller else "Incoming call, Sir."
+    phrase = f"Incoming call from {caller}." if caller else "Incoming call."
     audio_url = await generate_voice(phrase, "EN")
     return JSONResponse({"reply": phrase, "audio_url": audio_url})
 
@@ -267,7 +267,7 @@ async def hud():
 </head>
 <body>
   <h2>J.A.R.V.I.S.</h2>
-  <div id="callBanner">📞 INCOMING CALL, SIR...</div>
+  <div id="callBanner">📞 INCOMING CALL...</div>
   <div class="toolbar">
     <button id="langBtn" onclick="toggleLang()">🌐 FR</button>
     <button onclick="sendText('Donne-moi mon briefing complet à Carquefou')">☀️ Briefing</button>
