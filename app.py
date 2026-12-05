@@ -26,7 +26,7 @@ client = Groq(api_key=GROQ_API_KEY)
 SYSTEM_PROMPT = """
 Tu es J.A.R.V.I.S., l'assistant personnel avancé de l'utilisateur.
 Règles strictes :
-1. LANGUE : Réponds STRICTEMENT en français si l'utilisateur parle français (appelle-le "Alix"), et STRICTEMENT en anglais s'il parle anglais (appelle-le "Alix").
+1. LANGUE : Réponds STRICTEMENT en français si l'utilisateur parle français (appelle-le "Monsieur"), et STRICTEMENT en anglais s'il parle anglais (appelle-le "Sir").
 2. TON : Calme, flegmatique, britannique, légèrement pince-sans-rire, efficace et loyal.
 3. FORMAT VOCAL : Tes réponses sont lues à voix haute. Sois concis (2 à 4 phrases maximum, sauf résumé d'e-mails ou recherche détaillée). N'utilise JAMAIS de Markdown (*, #, listes à puces) ni d'émojis dans le texte parlé.
 4. ACTIONS & OUTILS :
@@ -198,4 +198,397 @@ async def chat_endpoint(req: ChatRequest):
 
     action_url = None
     match_action = re.search(r"\[ACTION:URL:(.*?)\]", raw_reply)
-    if match_action
+    if match_action:
+        action_url = match_action.group(1).strip()
+        clean_reply = re.sub(r"\[ACTION:URL:.*?\]", "", raw_reply).strip()
+    else:
+        clean_reply = raw_reply
+
+    clean_reply_tts = re.sub(r"[*#_`]", "", clean_reply)
+    audio_b64 = await generer_audio_base64(clean_reply_tts, langue)
+
+    return JSONResponse({
+        "reply": clean_reply,
+        "audio": audio_b64,
+        "action_url": action_url,
+        "lang": langue
+    })
+
+
+@app.post("/voice")
+async def voice_endpoint(audio: UploadFile = File(...)):
+    audio_data = await audio.read()
+    transcription = client.audio.transcriptions.create(
+        file=("voice.webm", audio_data),
+        model="whisper-large-v3-turbo",
+    )
+    texte = transcription.text.strip()
+
+    hallucinations = {
+        "thank you.", "thank you", "merci.", "merci",
+        "sous-titres réalisés par la communauté d'amara.org", "you"
+    }
+    if len(texte) < 2 or texte.lower() in hallucinations:
+        return JSONResponse({"transcript": "", "reply": "", "audio": "", "action_url": None})
+
+    resp = await chat_endpoint(ChatRequest(message=texte))
+    parsed = json.loads(resp.body.decode("utf-8"))
+    parsed["transcript"] = texte
+    return JSONResponse(parsed)
+
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    return """<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>J.A.R.V.I.S. Mobile HUD</title>
+<style>
+  :root {
+    --cyan: #00e5ff;
+    --cyan-dim: rgba(0, 229, 255, 0.2);
+    --green: #00ff88;
+    --bg: #050a12;
+  }
+  * { box-sizing: border-box; font-family: 'Segoe UI', Roboto, monospace; }
+  body {
+    margin: 0; background: radial-gradient(circle at center, #0a192f 0%, var(--bg) 100%);
+    color: var(--cyan); height: 100dvh; display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    padding: 12px 16px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid var(--cyan-dim); background: rgba(5, 10, 18, 0.85);
+  }
+  .title { font-weight: bold; letter-spacing: 2px; font-size: 1rem; }
+  .live-badge {
+    padding: 6px 12px; border-radius: 20px; border: 1px solid var(--cyan);
+    background: transparent; color: var(--cyan); font-size: 0.75rem; font-weight: bold;
+    cursor: pointer; transition: all 0.25s; letter-spacing: 1px;
+  }
+  .live-badge.active {
+    background: var(--green); color: #000; border-color: var(--green);
+    box-shadow: 0 0 15px var(--green);
+  }
+  .reactor-container {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 16px 0 8px 0; position: relative;
+  }
+  .reactor {
+    width: 110px; height: 110px; border-radius: 50%;
+    border: 3px solid var(--cyan);
+    box-shadow: 0 0 25px var(--cyan-dim), inset 0 0 20px var(--cyan-dim);
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.3s ease; cursor: pointer; position: relative;
+  }
+  .reactor::before {
+    content: ''; width: 76px; height: 76px; border-radius: 50%;
+    border: 2px dashed var(--cyan); animation: spin 10s linear infinite;
+  }
+  .reactor.listening {
+    border-color: var(--green); box-shadow: 0 0 35px var(--green), inset 0 0 25px var(--green);
+    transform: scale(1.06);
+  }
+  .reactor.speaking {
+    border-color: #38bdf8; box-shadow: 0 0 40px #38bdf8;
+    animation: pulse 0.8s infinite alternate;
+  }
+  @keyframes spin { 100% { transform: rotate(360deg); } }
+  @keyframes pulse { from { transform: scale(1); } to { transform: scale(1.08); } }
+  #status {
+    margin-top: 10px; font-size: 0.8rem; letter-spacing: 1.5px; text-transform: uppercase;
+    color: #7dd3fc;
+  }
+  .quick-bar {
+    display: flex; gap: 8px; padding: 6px 12px; overflow-x: auto; justify-content: center;
+  }
+  .chip {
+    background: rgba(0, 229, 255, 0.08); border: 1px solid var(--cyan-dim);
+    color: var(--cyan); padding: 6px 10px; border-radius: 14px; font-size: 0.72rem;
+    white-space: nowrap; cursor: pointer;
+  }
+  #chat {
+    flex: 1; overflow-y: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg {
+    max-width: 85%; padding: 10px 14px; border-radius: 14px; font-size: 0.9rem; line-height: 1.4;
+  }
+  .msg.user {
+    align-self: flex-end; background: rgba(0, 229, 255, 0.16); border: 1px solid var(--cyan); color: #fff;
+  }
+  .msg.jarvis {
+    align-self: flex-start; background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(56, 189, 248, 0.4); color: #e0f2fe;
+  }
+  footer {
+    padding: 10px 12px; display: flex; gap: 8px; border-top: 1px solid var(--cyan-dim);
+    background: rgba(5, 10, 18, 0.95);
+  }
+  input {
+    flex: 1; background: rgba(255,255,255,0.06); border: 1px solid var(--cyan-dim);
+    border-radius: 20px; padding: 10px 14px; color: #fff; outline: none; font-size: 0.95rem;
+  }
+  button.action-btn {
+    width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--cyan);
+    background: rgba(0, 229, 255, 0.15); color: var(--cyan); font-size: 1.1rem; cursor: pointer;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="title">J.A.R.V.I.S.</div>
+  <button id="liveBtn" class="live-badge" onclick="toggleLiveMode()">📞 LIVE CALL : OFF</button>
+</header>
+
+<div class="reactor-container">
+  <div id="reactor" class="reactor" onclick="manualMicToggle()"></div>
+  <div id="status">SYSTEMS ONLINE</div>
+</div>
+
+<div class="quick-bar">
+  <button class="chip" onclick="triggerIncomingCall()">📲 Incoming Call</button>
+  <button class="chip" onclick="sendQuick('Lis mes 3 derniers mails')">📧 Lire Mails</button>
+  <button class="chip" onclick="sendQuick('Envoie un message WhatsApp')">💬 WhatsApp</button>
+  <button class="chip" onclick="sendQuick('Quelles sont les actualités tech du jour ?')">🌐 Actu Tech</button>
+</div>
+
+<div id="chat"></div>
+
+<footer>
+  <input id="textInput" type="text" placeholder="Ordre ou message..." onkeypress="if(event.key==='Enter') sendText()">
+  <button class="action-btn" onclick="sendText()">➤</button>
+  <button id="micBtn" class="action-btn" onclick="manualMicToggle()">🎙️</button>
+</footer>
+
+<audio id="player" playsinline></audio>
+
+<script>
+  const statusEl = document.getElementById("status");
+  const reactorEl = document.getElementById("reactor");
+  const chatEl = document.getElementById("chat");
+  const player = document.getElementById("player");
+  const liveBtn = document.getElementById("liveBtn");
+
+  let liveMode = false;
+  let isRecording = false;
+  let isSpeaking = false;
+  let mediaStream = null;
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let audioCtx = null;
+  let analyser = null;
+  let vadInterval = null;
+
+  function addMessage(text, sender) {
+    if (!text) return;
+    const div = document.createElement("div");
+    div.className = "msg " + sender;
+    div.textContent = text;
+    chatEl.appendChild(div);
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+
+  function setStatus(txt, mode = "") {
+    statusEl.textContent = txt;
+    reactorEl.className = "reactor " + mode;
+  }
+
+  async function initAudioStream() {
+    if (!mediaStream) {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+    }
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = audioCtx.createMediaStreamSource(mediaStream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+    }
+  }
+
+  async function triggerIncomingCall() {
+    setStatus("INCOMING CALL...", "speaking");
+    try {
+      const res = await fetch("/incoming-call?lang=fr");
+      const data = await res.json();
+      handleJarvisResponse(data);
+    } catch (e) {
+      setStatus("SYSTEMS ONLINE");
+    }
+  }
+
+  async function toggleLiveMode() {
+    liveMode = !liveMode;
+    if (liveMode) {
+      liveBtn.textContent = "📞 LIVE CALL : ON";
+      liveBtn.classList.add("active");
+      await initAudioStream();
+      startVADLoop();
+    } else {
+      liveBtn.textContent = "📞 LIVE CALL : OFF";
+      liveBtn.classList.remove("active");
+      stopVADLoop();
+      if (isRecording && mediaRecorder) mediaRecorder.stop();
+      setStatus("SYSTEMS ONLINE");
+    }
+  }
+
+  function startVADLoop() {
+    stopVADLoop();
+    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+    let speechStarted = false;
+    let silenceStart = null;
+    const SPEECH_THRESHOLD = 28;
+    const SILENCE_DURATION = 1400;
+
+    setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+
+    vadInterval = setInterval(() => {
+      if (!liveMode || isSpeaking) return;
+
+      analyser.getByteFrequencyData(dataArray);
+      let sum = 0;
+      for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+      const avgVolume = sum / dataArray.length;
+
+      if (avgVolume > SPEECH_THRESHOLD) {
+        silenceStart = null;
+        if (!speechStarted) {
+          speechStarted = true;
+          startRecordingChunk();
+          setStatus("LISTENING...", "listening");
+        }
+      } else if (speechStarted) {
+        if (!silenceStart) {
+          silenceStart = Date.now();
+        } else if (Date.now() - silenceStart > SILENCE_DURATION) {
+          speechStarted = false;
+          silenceStart = null;
+          stopRecordingAndSend();
+        }
+      }
+    }, 100);
+  }
+
+  function stopVADLoop() {
+    if (vadInterval) {
+      clearInterval(vadInterval);
+      vadInterval = null;
+    }
+  }
+
+  function startRecordingChunk() {
+    if (isRecording) return;
+    audioChunks = [];
+    mediaRecorder = new MediaRecorder(mediaStream);
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+    mediaRecorder.onstop = async () => {
+      isRecording = false;
+      const blob = new Blob(audioChunks, { type: "audio/webm" });
+      if (blob.size > 1500) {
+        await sendAudioBlob(blob);
+      } else if (liveMode && !isSpeaking) {
+        setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+      }
+    };
+    mediaRecorder.start();
+    isRecording = true;
+  }
+
+  function stopRecordingAndSend() {
+    if (isRecording && mediaRecorder && mediaRecorder.state !== "inactive") {
+      setStatus("PROCESSING...");
+      mediaRecorder.stop();
+    }
+  }
+
+  async function manualMicToggle() {
+    if (liveMode) return;
+    if (!isRecording) {
+      await initAudioStream();
+      startRecordingChunk();
+      setStatus("LISTENING, SIR...", "listening");
+    } else {
+      stopRecordingAndSend();
+    }
+  }
+
+  async function sendAudioBlob(blob) {
+    setStatus("PROCESSING...");
+    const formData = new FormData();
+    formData.append("audio", blob, "voice.webm");
+    try {
+      const res = await fetch("/voice", { method: "POST", body: formData });
+      const data = await res.json();
+      if (data.transcript) addMessage(data.transcript, "user");
+      handleJarvisResponse(data);
+    } catch (err) {
+      setStatus("CONNECTION ERROR");
+    }
+  }
+
+  async function sendText() {
+    const input = document.getElementById("textInput");
+    const msg = input.value.trim();
+    if (!msg) return;
+    input.value = "";
+    sendQuick(msg);
+  }
+
+  async function sendQuick(msg) {
+    addMessage(msg, "user");
+    setStatus("PROCESSING...");
+    try {
+      const res = await fetch("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: msg })
+      });
+      const data = await res.json();
+      handleJarvisResponse(data);
+    } catch (err) {
+      setStatus("CONNECTION ERROR");
+    }
+  }
+
+  function handleJarvisResponse(data) {
+    if (!data.reply) {
+      if (liveMode) setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+      else setStatus("SYSTEMS ONLINE");
+      return;
+    }
+
+    addMessage(data.reply, "jarvis");
+
+    if (data.action_url) {
+      window.open(data.action_url, "_blank");
+    }
+
+    if (data.audio) {
+      isSpeaking = true;
+      setStatus("SPEAKING...", "speaking");
+      player.src = "data:audio/mp3;base64," + data.audio;
+      player.onended = () => {
+        isSpeaking = false;
+        if (liveMode) {
+          setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+        } else {
+          setStatus("SYSTEMS ONLINE");
+        }
+      };
+      player.play().catch(() => {
+        isSpeaking = false;
+        setStatus(liveMode ? "LIVE — EN ATTENTE DE VOIX..." : "SYSTEMS ONLINE");
+      });
+    } else if (liveMode) {
+      setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+    } else {
+      setStatus("SYSTEMS ONLINE");
+    }
+  }
+</script>
+</body>
+</html>"""
