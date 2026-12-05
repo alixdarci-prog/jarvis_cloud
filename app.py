@@ -1,347 +1,201 @@
 import os
+import re
 import json
-import uuid
-import urllib.parse
+import base64
+import imaplib
+import email
+from email.header import decode_header
 import requests
 from bs4 import BeautifulSoup
-from datetime import datetime
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
-import edge_tts
+from fastapi import FastAPI, UploadFile, File
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
 from groq import Groq
+import edge_tts
 from duckduckgo_search import DDGS
 
 app = FastAPI()
 
-client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+# Variables d'environnement configurées sur Render
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+GMAIL_USER = os.environ.get("GMAIL_USER", "")
+GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
 
-# Sélection automatique du modèle compatible outils
-try:
-    _exclus = ("whisper", "guard", "tts", "orpheus", "compound", "vision", "8b")
-    _modeles = [m.id for m in client.models.list().data if not any(x in m.id.lower() for x in _exclus)]
-    _compatibles = [m for m in _modeles if any(k in m.lower() for k in ("70b", "qwen", "gpt-oss", "scout", "maverick"))]
-    MODELE_IA = _compatibles[0] if _compatibles else (_modeles[0] if _modeles else "openai/gpt-oss-120b")
-except Exception:
-    MODELE_IA = "openai/gpt-oss-120b"
+client = Groq(api_key=GROQ_API_KEY)
 
-MEMORY_FILE = "jarvis_memory.json"
+SYSTEM_PROMPT = """
+Tu es J.A.R.V.I.S., l'assistant personnel avancé de l'utilisateur.
+Règles strictes :
+1. LANGUE : Réponds STRICTEMENT en français si l'utilisateur parle français (appelle-le "Alix"), et STRICTEMENT en anglais s'il parle anglais (appelle-le "Alix").
+2. TON : Calme, flegmatique, britannique, légèrement pince-sans-rire, efficace et loyal.
+3. FORMAT VOCAL : Tes réponses sont lues à voix haute. Sois concis (2 à 4 phrases maximum, sauf résumé d'e-mails ou recherche détaillée). N'utilise JAMAIS de Markdown (*, #, listes à puces) ni d'émojis dans le texte parlé.
+4. ACTIONS & OUTILS :
+   - Si l'utilisateur demande d'ouvrir une application ou un site, ajoute à la fin de ta réponse : [ACTION:URL:<url_complete>]
+   - Si l'utilisateur veut envoyer un message WhatsApp, rédige le message et ajoute : [ACTION:URL:https://wa.me/?text=<message_encode_url>]
+   - Si l'utilisateur veut écrire/envoyer un e-mail, rédige l'objet et le corps et ajoute : [ACTION:URL:mailto:?subject=<objet_encode>&body=<corps_encode>]
+"""
 
-def load_memory():
-    if os.path.exists(MEMORY_FILE):
-        with open(MEMORY_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {"notes": [], "history": []}
+conversation_history = [{"role": "system", "content": SYSTEM_PROMPT}]
 
-def save_memory(mem):
-    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(mem, f, ensure_ascii=False, indent=2)
 
-# --- OUTILS DE J.A.R.V.I.S. ---
+def detecter_langue(texte: str) -> str:
+    mots_fr = {
+        "le", "la", "les", "de", "des", "du", "un", "une", "est", "sont",
+        "je", "tu", "il", "nous", "vous", "mes", "mon", "ma", "sur", "dans",
+        "pour", "avec", "quoi", "quel", "quelle", "bonjour", "salut", "jarvis",
+        "mails", "mail", "envoie", "lis", "ouvre", "cherche", "actualités"
+    }
+    mots = set(re.findall(r"\b\w+\b", texte.lower()))
+    if len(mots.intersection(mots_fr)) >= 1 or re.search(r"[éèêàùçôî]", texte.lower()):
+        return "fr"
+    return "en"
 
-def deep_web_search(query: str) -> str:
-    """Effectue une recherche web approfondie et lit le contenu des meilleurs résultats."""
+
+def decoder_texte_mime(header_val: str) -> str:
+    if not header_val:
+        return ""
+    decoded_parts = decode_header(header_val)
+    resultat = []
+    for part, encoding in decoded_parts:
+        if isinstance(part, bytes):
+            resultat.append(part.decode(encoding or "utf-8", errors="ignore"))
+        else:
+            resultat.append(part)
+    return "".join(resultat)
+
+
+def lire_derniers_emails(nb: int = 3) -> str:
+    if not GMAIL_USER or not GMAIL_APP_PASSWORD:
+        return "Les identifiants GMAIL_USER et GMAIL_APP_PASSWORD ne sont pas encore configurés sur Render."
     try:
-        results = list(DDGS().text(query, max_results=4))
+        mail = imaplib.IMAP4_SSL("imap.gmail.com")
+        mail.login(GMAIL_USER, GMAIL_APP_PASSWORD)
+        mail.select("inbox")
+
+        _, messages = mail.search(None, "ALL")
+        email_ids = messages[0].split()
+        if not email_ids:
+            mail.logout()
+            return "La boîte de réception est vide."
+
+        derniers_ids = email_ids[-nb:][::-1]
+        resumes = []
+
+        for e_id in derniers_ids:
+            _, msg_data = mail.fetch(e_id, "(RFC822)")
+            for response_part in msg_data:
+                if isinstance(response_part, tuple):
+                    msg = email.message_from_bytes(response_part[1])
+                    sujet = decoder_texte_mime(msg.get("Subject", "(Sans objet)"))
+                    expediteur = decoder_texte_mime(msg.get("From", "Inconnu"))
+                    expediteur_propre = re.sub(r"<.*?>", "", expediteur).strip().strip('"')
+
+                    extrait = ""
+                    if msg.is_multipart():
+                        for part in msg.walk():
+                            if part.get_content_type() == "text/plain":
+                                payload = part.get_payload(decode=True)
+                                if payload:
+                                    extrait = payload.decode(part.get_content_charset() or "utf-8", errors="ignore")
+                                    break
+                    else:
+                        payload = msg.get_payload(decode=True)
+                        if payload:
+                            extrait = payload.decode(msg.get_content_charset() or "utf-8", errors="ignore")
+
+                    extrait_clean = " ".join(extrait.split())[:160]
+                    resumes.append(f"De {expediteur_propre}, sujet : {sujet}. Aperçu : {extrait_clean}")
+
+        mail.logout()
+        return "\n".join(resumes)
+    except Exception as e:
+        return f"Erreur lors de la connexion à Gmail : {str(e)}"
+
+
+def recherche_web_approfondie(requete: str) -> str:
+    try:
+        with DDGS() as ddgs:
+            results = list(ddgs.text(requete, max_results=3))
         if not results:
-            return "Aucun résultat trouvé."
-        rapport = []
-        headers = {"User-Agent": "Mozilla/5.0"}
-        for idx, r in enumerate(results):
+            return "Aucun résultat web trouvé."
+        synthese = []
+        for r in results:
             titre = r.get("title", "")
-            lien = r.get("href", "")
-            snippet = r.get("body", "")
-            extrait_page = ""
-            if idx < 2 and lien:
-                try:
-                    resp = requests.get(lien, headers=headers, timeout=4)
+            body = r.get("body", "")
+            url = r.get("href", "")
+            contenu_page = ""
+            try:
+                resp = requests.get(url, timeout=4, headers={"User-Agent": "Mozilla/5.0"})
+                if resp.status_code == 200:
                     soup = BeautifulSoup(resp.text, "html.parser")
-                    paragraphes = [p.get_text(" ", strip=True) for p in soup.find_all("p") if len(p.get_text(strip=True)) > 60]
-                    extrait_page = " ".join(paragraphes)[:900]
-                except Exception:
-                    pass
-            rapport.append(f"Source: {titre} ({lien})\nRésumé: {snippet}\nContenu détaillé: {extrait_page}")
-        return "\n\n---\n\n".join(rapport)
+                    paragraphes = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 60]
+                    contenu_page = " ".join(paragraphes[:2])[:350]
+            except Exception:
+                pass
+            synthese.append(f"Source: {titre} | Résumé: {body} | Détail: {contenu_page}")
+        return "\n".join(synthese)
     except Exception as e:
         return f"Erreur de recherche web : {e}"
 
-def open_mobile_app(app_name: str, parameter: str = "") -> str:
-    """Génère un lien d'ouverture directe d'application mobile."""
-    app_clean = app_name.lower().strip()
-    param_enc = urllib.parse.quote(parameter)
-    links = {
-        "whatsapp": f"https://wa.me/?text={param_enc}" if parameter else "whatsapp://",
-        "maps": f"https://www.google.com/maps/search/?api=1&query={param_enc}",
-        "waze": f"https://waze.com/ul?q={param_enc}&navigate=yes",
-        "spotify": f"https://open.spotify.com/search/{param_enc}" if parameter else "spotify://",
-        "youtube": f"https://www.youtube.com/results?search_query={param_enc}" if parameter else "youtube://",
-        "gmail": f"mailto:?subject={param_enc}",
-        "calendar": "https://calendar.google.com/",
-        "calendrier": "https://calendar.google.com/",
-        "instagram": f"https://www.instagram.com/{param_enc}" if parameter else "https://www.instagram.com/",
-        "naolib": "intent://#Intent;package=fr.tan.android;end",
-        "famileo": "intent://#Intent;package=com.famileo.app;end",
-        "disney_plus": f"https://www.disneyplus.com/search/{param_enc}" if parameter else "https://www.disneyplus.com/",
-        "disney+": f"https://www.disneyplus.com/search/{param_enc}" if parameter else "https://www.disneyplus.com/",
-        "google_drive": "https://drive.google.com/",
-        "phone": f"tel:{parameter}" if parameter else "tel:"
-    }
-    url = links.get(app_clean, f"https://www.google.com/search?q={urllib.parse.quote(app_name + ' ' + parameter)}")
-    return json.dumps({"action": "open_url", "app": app_name, "url": url})
 
-def save_note(note: str) -> str:
-    mem = load_memory()
-    mem["notes"].append({"date": datetime.now().strftime("%Y-%m-%d %H:%M"), "text": note})
-    save_memory(mem)
-    return "Note enregistrée en mémoire."
+async def generer_audio_base64(texte: str, langue: str) -> str:
+    voix = "fr-FR-HenriNeural" if langue == "fr" else "en-GB-RyanNeural"
+    communicate = edge_tts.Communicate(texte, voix, rate="+6%")
+    audio_bytes = b""
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            audio_bytes += chunk["data"]
+    return base64.b64encode(audio_bytes).decode("utf-8")
 
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "deep_web_search",
-            "description": "Recherche web approfondie en lisant le contenu réel des articles et sites pour répondre précisément.",
-            "parameters": {
-                "type": "object",
-                "properties": {"query": {"type": "string", "description": "La requête de recherche"}},
-                "required": ["query"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "open_mobile_app",
-            "description": "Ouvre une application sur le téléphone (whatsapp, maps, waze, spotify, youtube, gmail, calendar, calendrier, instagram, naolib, famileo, disney_plus, google_drive, phone) avec un paramètre optionnel.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "app_name": {"type": "string", "description": "Nom de l'application en minuscules : whatsapp, maps, waze, spotify, youtube, gmail, calendar, calendrier, instagram, naolib, famileo, disney_plus, google_drive, phone"},
-                    "parameter": {"type": "string", "description": "Destination, recherche musicale, message ou numéro de téléphone"}
-                },
-                "required": ["app_name"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "save_note",
-            "description": "Sauvegarde une information importante dans la mémoire persistante de J.A.R.V.I.S.",
-            "parameters": {
-                "type": "object",
-                "properties": {"note": {"type": "string"}},
-                "required": ["note"]
-            }
-        }
-    }
-]
 
-SYSTEM_PROMPT_FR = """Tu es J.A.R.V.I.S., l'intelligence artificielle personnelle de l'utilisateur (basé à Carquefou, France).
-Réponds EXCLUSIVEMENT en FRANÇAIS avec un ton élégant, précis et courtois, en appelant l'utilisateur 'Alix'.
-Commence toujours ta réponse par [FR]. Exemple : "[FR] Bien sûr Alix, je lance la recherche."
-Utilise `deep_web_search` pour l'actualité/météo et `open_mobile_app` pour ouvrir les applications. Sois concis pour la synthèse vocale."""
+class ChatRequest(BaseModel):
+    message: str
 
-SYSTEM_PROMPT_EN = """You are J.A.R.V.I.S., the user's personal artificial intelligence (based in Carquefou, France).
-Reply EXCLUSIVELY in ENGLISH with British poise and wit, addressing the user as 'Sir'. NEVER speak French.
-Always start your reply with [EN]. Example: "[EN] Right away, Sir. Opening the application now."
-Use `deep_web_search` for news/weather and `open_mobile_app` to launch mobile apps. Keep responses concise for voice synthesis."""
-CAPACITÉS :
-- Utilise `deep_web_search` pour toute question d actualité, météo, faits précis ou recherche approfondie.
-- Utilise `open_mobile_app` dès que l utilisateur demande d ouvrir WhatsApp, Waze, Maps, Spotify, YouTube, Gmail, l Agenda/Calendrier, Instagram, Naolib, Famileo, Disney+, Google Drive ou d appeler un numéro.
-- Sois concis et efficace pour une lecture vocale fluide."""
 
-async def generate_voice(text: str, lang: str) -> str:
-    os.makedirs("static", exist_ok=True)
-    filename = f"static/{uuid.uuid4()}.mp3"
-    voice = "fr-FR-HenriNeural" if lang == "FR" else "en-GB-RyanNeural"
-    communicate = edge_tts.Communicate(text, voice)
-    await communicate.save(filename)
-    return f"/{filename}"
-
-@app.get("/static/{file_name}")
-async def serve_audio(file_name: str):
-    return FileResponse(f"static/{file_name}")
-
+# Endpoint vocal dédié pour l'annonce Incoming Call
 @app.get("/incoming-call")
-async def incoming_call_audio(caller: str = ""):
-    """Endpoint vocal dédié pour l'annonce 'Incoming call'."""
-    phrase = f"Incoming call from {caller}." if caller else "Incoming call."
-    audio_url = await generate_voice(phrase, "EN")
-    return JSONResponse({"reply": phrase, "audio_url": audio_url})
+async def incoming_call_endpoint(lang: str = "fr"):
+    if lang == "en":
+        texte = "Incoming call, Sir. Connecting secure neural line now."
+    else:
+        texte = "Appel entrant, Monsieur. Connexion de la ligne sécurisée en cours."
+    audio_b64 = await generer_audio_base64(texte, lang)
+    return JSONResponse({"reply": texte, "audio": audio_b64})
+
 
 @app.post("/chat")
-async def chat(request: Request):
-    data = await request.json()
-    user_msg = data.get("message", "")
-    lang_hint = data.get("lang_hint", "")
-    mem = load_memory()
+async def chat_endpoint(req: ChatRequest):
+    user_msg = req.message.strip()
+    if not user_msg:
+        return JSONResponse({"reply": "", "audio": "", "action_url": None})
 
-    # Détection automatique de l'anglais (via le bouton 🌐 EN ou des mots anglais courants)
-    mots_en = ("hello", "hi", "hey", "what", "how", "open", "weather", "time", "please", "thank", "can you", "tell me", "jarvis")
-    is_english = (lang_hint == "en-GB") or any(w in user_msg.lower().split() for w in mots_en)
+    langue = detecter_langue(user_msg)
+    contexte_outil = ""
 
-    if is_english:
-        sys_prompt = SYSTEM_PROMPT_EN
-        history_slice = []  # On ignore l'historique français pour ne pas polluer la langue
-    else:
-        sys_prompt = SYSTEM_PROMPT_FR
-        history_slice = mem["history"][-6:]
+    mots_lecture_mail = ["mail", "mails", "e-mail", "emails", "courriel", "boîte de réception", "inbox", "messages reçus"]
+    mots_action_lecture = ["lis", "lire", "vérifie", "check", "reçu", "derniers", "important", "read", "latest", "recent"]
+    if any(m in user_msg.lower() for m in mots_lecture_mail) and any(a in user_msg.lower() for a in mots_action_lecture):
+        donnees_mails = lire_derniers_emails(3)
+        contexte_outil = f"\n[DONNÉES BOÎTE MAIL GMAIL DE L'UTILISATEUR - Résume-les clairement à l'oral] :\n{donnees_mails}"
+    elif any(k in user_msg.lower() for k in ["cherche", "recherche", "actualité", "actualités", "news", "météo", "weather", "qui est", "qu'est-ce que", "what is", "search"]):
+        donnees_web = recherche_web_approfondie(user_msg)
+        contexte_outil = f"\n[RÉSULTATS RECHERCHE WEB] :\n{donnees_web}"
 
-    messages = (
-        [{"role": "system", "content": sys_prompt}]
-        + history_slice
-        + [{"role": "user", "content": user_msg}]
+    prompt_final = user_msg + contexte_outil
+    conversation_history.append({"role": "user", "content": prompt_final})
+    if len(conversation_history) > 12:
+        conversation_history[:] = [conversation_history[0]] + conversation_history[-10:]
+
+    completion = client.chat.completions.create(
+        model="llama-3.3-70b-versatile",
+        messages=conversation_history,
+        temperature=0.6,
+        max_tokens=350,
     )
-    response = client.chat.completions.create(
-        model=MODELE_IA,
-        messages=messages,
-        tools=TOOLS,
-        tool_choice="auto"
-    )
-    msg = response.choices[0].message
+
+    raw_reply = completion.choices[0].message.content.strip()
+    conversation_history.append({"role": "assistant", "content": raw_reply})
+
     action_url = None
-
-    if msg.tool_calls:
-        messages.append(msg)
-        for tool_call in msg.tool_calls:
-            fn_name = tool_call.function.name
-            args = json.loads(tool_call.function.arguments)
-            if fn_name == "deep_web_search":
-                res = deep_web_search(args.get("query", ""))
-            elif fn_name == "open_mobile_app":
-                res = open_mobile_app(args.get("app_name", ""), args.get("parameter", ""))
-                parsed = json.loads(res)
-                action_url = parsed.get("url")
-            elif fn_name == "save_note":
-                res = save_note(args.get("note", ""))
-            else:
-                res = "Outil inconnu."
-            messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": res})
-
-        second_resp = client.chat.completions.create(model=MODELE_IA, messages=messages)
-        raw_reply = second_resp.choices[0].message.content
-    else:
-        raw_reply = msg.content
-
-    # Détection de la balise [FR] ou [EN] pour choisir la voix
-    lang = "EN"
-    clean_reply = raw_reply.strip()
-    if clean_reply.startswith("[FR]"):
-        lang = "FR"
-        clean_reply = clean_reply[4:].strip()
-    elif clean_reply.startswith("[EN]"):
-        lang = "EN"
-        clean_reply = clean_reply[4:].strip()
-
-    mem["history"].append({"role": "user", "content": user_msg})
-    mem["history"].append({"role": "assistant", "content": clean_reply})
-    save_memory(mem)
-
-    audio_url = await generate_voice(clean_reply, lang)
-    return JSONResponse({"reply": clean_reply, "audio_url": audio_url, "action_url": action_url, "lang": lang})
-
-@app.get("/", response_class=HTMLResponse)
-async def hud():
-    return """<!DOCTYPE html>
-<html lang="fr">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>J.A.R.V.I.S. HUD</title>
-<style>
-  body { background:#050a14; color:#00e5ff; font-family:'Segoe UI',sans-serif; margin:0; padding:16px; display:flex; flex-direction:column; height:100vh; box-sizing:border-box; }
-  h2 { text-align:center; letter-spacing:4px; margin:6px 0; text-shadow:0 0 10px #00e5ff; }
-  .toolbar { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-bottom:10px; }
-  button { background:rgba(0,229,255,0.12); border:1px solid #00e5ff; color:#00e5ff; padding:8px 12px; border-radius:8px; font-weight:bold; cursor:pointer; }
-  button:active { background:#00e5ff; color:#050a14; }
-  .call-btn { border-color:#ff3b30; color:#ff3b30; background:rgba(255,59,48,0.12); }
-  #chat { flex:1; overflow-y:auto; border:1px solid rgba(0,229,255,0.3); border-radius:12px; padding:12px; background:rgba(10,20,40,0.6); }
-  .msg { margin:8px 0; line-height:1.4; }
-  .user { color:#ffffff; text-align:right; }
-  .jarvis { color:#00e5ff; }
-  .input-bar { display:flex; gap:8px; margin-top:10px; }
-  input { flex:1; padding:12px; border-radius:8px; border:1px solid #00e5ff; background:#0a1428; color:white; font-size:16px; }
-  #callBanner { display:none; background:#ff3b30; color:white; text-align:center; padding:12px; border-radius:8px; font-weight:bold; letter-spacing:2px; margin-bottom:10px; animation: pulse 1s infinite; }
-  @keyframes pulse { 0%{opacity:1;} 50%{opacity:0.5;} 100%{opacity:1;} }
-</style>
-</head>
-<body>
-  <h2>J.A.R.V.I.S.</h2>
-  <div id="callBanner">📞 INCOMING CALL...</div>
-  <div class="toolbar">
-    <button id="langBtn" onclick="toggleLang()">🌐 FR</button>
-    <button onclick="sendText('Donne-moi mon briefing complet à Carquefou')">☀️ Briefing</button>
-    <button onclick="sendText('Ouvre Waze vers Nantes')">🚗 Waze</button>
-    <button onclick="sendText('Ouvre Spotify')">🎵 Spotify</button>
-    <button class="call-btn" onclick="triggerIncomingCall()">📞 Test Incoming Call</button>
-  </div>
-  <div id="chat"></div>
-  <div class="input-bar">
-    <button onclick="startVoice()">🎙️</button>
-    <input id="inp" placeholder="Parlez ou écrivez (FR / EN)..." onkeydown="if(event.key==='Enter')sendInput()">
-    <button onclick="sendInput()">➤</button>
-  </div>
-<script>
-  const chat = document.getElementById('chat');
-  const audio = new Audio();
-  let currentLang = 'fr-FR';
-
-  function toggleLang() {
-    currentLang = (currentLang === 'fr-FR') ? 'en-GB' : 'fr-FR';
-    document.getElementById('langBtn').textContent = (currentLang === 'fr-FR') ? '🌐 FR' : '🌐 EN';
-  }
-
-  function addMsg(cls, text) {
-    const d = document.createElement('div');
-    d.className = 'msg ' + cls;
-    d.textContent = text;
-    chat.appendChild(d);
-    chat.scrollTop = chat.scrollHeight;
-  }
-
-  async function sendInput() {
-    const inp = document.getElementById('inp');
-    if (!inp.value.trim()) return;
-    const txt = inp.value;
-    inp.value = '';
-    await sendText(txt);
-  }
-
-  async function sendText(txt) {
-    addMsg('user', txt);
-    try {
-      const r = await fetch('/chat', {
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({message: txt, lang_hint: currentLang})
-      });
-      const data = await r.json();
-      addMsg('jarvis', data.reply);
-      if (data.audio_url) { audio.src = data.audio_url; audio.play(); }
-      if (data.action_url) { window.location.href = data.action_url; }
-    } catch(e) {
-      addMsg('jarvis', 'NETWORK ERROR');
-    }
-  }
-
-  async function triggerIncomingCall() {
-    const banner = document.getElementById('callBanner');
-    banner.style.display = 'block';
-    const r = await fetch('/incoming-call');
-    const data = await r.json();
-    audio.src = data.audio_url;
-    audio.play();
-    setTimeout(() => { banner.style.display = 'none'; }, 5000);
-  }
-
-  function startVoice() {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) return alert("Reconnaissance vocale non supportée sur ce navigateur.");
-    const rec = new SpeechRec();
-    rec.lang = currentLang;
-    rec.onresult = (e) => sendText(e.results[0][0].transcript);
-    rec.start();
-  }
-</script>
-</body>
-</html>"""
+    match_action = re.search(r"\[ACTION:URL:(.*?)\]", raw_reply)
+    if match_action
