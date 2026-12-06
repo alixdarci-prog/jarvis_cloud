@@ -187,10 +187,10 @@ async def chat_endpoint(req: ChatRequest):
         conversation_history[:] = [conversation_history[0]] + conversation_history[-10:]
 
     completion = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=conversation_history,
-        temperature=0.6,
-        max_tokens=350,
+    model="llama-3.1-8b-instant",
+    messages=conversation_history,
+    temperature=0.6,
+    max_tokens=350,
     )
 
     raw_reply = completion.choices[0].message.content.strip()
