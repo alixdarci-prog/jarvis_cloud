@@ -5,9 +5,10 @@ import base64
 import imaplib
 import email
 from email.header import decode_header
+from typing import Optional
 import requests
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, UploadFile, File
+from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 from groq import Groq
@@ -16,7 +17,6 @@ from duckduckgo_search import DDGS
 
 app = FastAPI()
 
-# Variables d'environnement configurées sur Render
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 GMAIL_USER = os.environ.get("GMAIL_USER", "")
 GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
@@ -24,12 +24,13 @@ GMAIL_APP_PASSWORD = os.environ.get("GMAIL_APP_PASSWORD", "")
 client = Groq(api_key=GROQ_API_KEY)
 
 SYSTEM_PROMPT = """
-Tu es J.A.R.V.I.S., l'assistant personnel avancé de l'utilisateur.
+Tu es J.A.R.V.I.S., l'assistant personnel avancé d'Alix.
 Règles strictes :
-1. LANGUE : Réponds STRICTEMENT en français si l'utilisateur parle français (appelle-le "Monsieur"), et STRICTEMENT en anglais s'il parle anglais (appelle-le "Sir").
-2. TON : Calme, flegmatique, britannique, légèrement pince-sans-rire, efficace et loyal.
-3. FORMAT VOCAL : Tes réponses sont lues à voix haute. Sois concis (2 à 4 phrases maximum, sauf résumé d'e-mails ou recherche détaillée). N'utilise JAMAIS de Markdown (*, #, listes à puces) ni d'émojis dans le texte parlé.
-4. ACTIONS & OUTILS :
+1. IDENTITÉ : Appelle toujours l'utilisateur "Alix" (jamais "Monsieur" ni "Sir").
+2. LANGUE : Réponds STRICTEMENT en français si l'utilisateur parle français ou si le mode FR est actif, et STRICTEMENT en anglais s'il parle anglais ou si le mode EN est actif.
+3. TON : Calme, flegmatique, britannique, légèrement pince-sans-rire, efficace et loyal.
+4. FORMAT VOCAL : Tes réponses sont lues à voix haute. Sois concis (2 à 4 phrases maximum, sauf résumé d'e-mails ou recherche détaillée). N'utilise JAMAIS de Markdown (*, #, listes à puces) ni d'émojis dans le texte parlé.
+5. ACTIONS & OUTILS :
    - Si l'utilisateur demande d'ouvrir une application ou un site, ajoute à la fin de ta réponse : [ACTION:URL:<url_complete>]
    - Si l'utilisateur veut envoyer un message WhatsApp, rédige le message et ajoute : [ACTION:URL:https://wa.me/?text=<message_encode_url>]
    - Si l'utilisateur veut écrire/envoyer un e-mail, rédige l'objet et le corps et ajoute : [ACTION:URL:mailto:?subject=<objet_encode>&body=<corps_encode>]
@@ -38,7 +39,15 @@ Règles strictes :
 conversation_history = [{"role": "system", "content": SYSTEM_PROMPT}]
 
 
-def detecter_langue(texte: str) -> str:
+def detecter_langue(texte: str, lang_hint: str = "") -> str:
+    if lang_hint.startswith("en"):
+        return "en"
+    if lang_hint.startswith("fr"):
+        mots_en = {"what", "who", "where", "when", "why", "how", "is", "are", "the", "my", "check", "read", "open", "weather", "news", "hello", "hi"}
+        mots = set(re.findall(r"\b\w+\b", texte.lower()))
+        if len(mots.intersection(mots_en)) >= 2:
+            return "en"
+        return "fr"
     mots_fr = {
         "le", "la", "les", "de", "des", "du", "un", "une", "est", "sont",
         "je", "tu", "il", "nous", "vous", "mes", "mon", "ma", "sur", "dans",
@@ -66,7 +75,7 @@ def decoder_texte_mime(header_val: str) -> str:
 
 def lire_derniers_emails(nb: int = 3) -> str:
     if not GMAIL_USER or not GMAIL_APP_PASSWORD:
-        return "Les identifiants GMAIL_USER et GMAIL_APP_PASSWORD ne sont pas encore configurés sur Render."
+        return "Les variables GMAIL_USER et GMAIL_APP_PASSWORD manquent dans Render."
     try:
         mail = imaplib.IMAP4_SSL("imap.gmail.com")
         mail.login(GMAIL_USER, GMAIL_APP_PASSWORD)
@@ -115,7 +124,7 @@ def lire_derniers_emails(nb: int = 3) -> str:
 def recherche_web_approfondie(requete: str) -> str:
     try:
         with DDGS() as ddgs:
-            results = list(ddgs.text(requete, max_results=3))
+            results = list(ddgs.text(requete, region="fr-fr", max_results=3))
         if not results:
             return "Aucun résultat web trouvé."
         synthese = []
@@ -125,17 +134,17 @@ def recherche_web_approfondie(requete: str) -> str:
             url = r.get("href", "")
             contenu_page = ""
             try:
-                resp = requests.get(url, timeout=4, headers={"User-Agent": "Mozilla/5.0"})
+                resp = requests.get(url, timeout=2, headers={"User-Agent": "Mozilla/5.0"})
                 if resp.status_code == 200:
                     soup = BeautifulSoup(resp.text, "html.parser")
                     paragraphes = [p.get_text().strip() for p in soup.find_all("p") if len(p.get_text().strip()) > 60]
-                    contenu_page = " ".join(paragraphes[:2])[:350]
+                    contenu_page = " ".join(paragraphes[:2])[:250]
             except Exception:
                 pass
             synthese.append(f"Source: {titre} | Résumé: {body} | Détail: {contenu_page}")
         return "\n".join(synthese)
     except Exception as e:
-        return f"Erreur de recherche web : {e}"
+        return f"Recherche web indisponible ({e}). Réponds avec tes connaissances générales."
 
 
 async def generer_audio_base64(texte: str, langue: str) -> str:
@@ -150,16 +159,18 @@ async def generer_audio_base64(texte: str, langue: str) -> str:
 
 class ChatRequest(BaseModel):
     message: str
+    lang_hint: Optional[str] = ""
 
 
-# Endpoint vocal dédié pour l'annonce Incoming Call
 @app.get("/incoming-call")
 async def incoming_call_endpoint(lang: str = "fr"):
-    if lang == "en":
-        texte = "Incoming call, Sir. Connecting secure neural line now."
+    if lang.startswith("en"):
+        texte = "Incoming call, Alix. Connecting secure neural line now."
+        code_lang = "en"
     else:
-        texte = "Appel entrant, Monsieur. Connexion de la ligne sécurisée en cours."
-    audio_b64 = await generer_audio_base64(texte, lang)
+        texte = "Appel entrant, Alix. Connexion de la ligne sécurisée en cours."
+        code_lang = "fr"
+    audio_b64 = await generer_audio_base64(texte, code_lang)
     return JSONResponse({"reply": texte, "audio": audio_b64})
 
 
@@ -169,19 +180,25 @@ async def chat_endpoint(req: ChatRequest):
     if not user_msg:
         return JSONResponse({"reply": "", "audio": "", "action_url": None})
 
-    langue = detecter_langue(user_msg)
+    langue = detecter_langue(user_msg, req.lang_hint or "")
     contexte_outil = ""
 
     mots_lecture_mail = ["mail", "mails", "e-mail", "emails", "courriel", "boîte de réception", "inbox", "messages reçus"]
     mots_action_lecture = ["lis", "lire", "vérifie", "check", "reçu", "derniers", "important", "read", "latest", "recent"]
     if any(m in user_msg.lower() for m in mots_lecture_mail) and any(a in user_msg.lower() for a in mots_action_lecture):
         donnees_mails = lire_derniers_emails(3)
-        contexte_outil = f"\n[DONNÉES BOÎTE MAIL GMAIL DE L'UTILISATEUR - Résume-les clairement à l'oral] :\n{donnees_mails}"
+        contexte_outil = f"\n[DONNÉES BOÎTE MAIL GMAIL D'ALIX] :\n{donnees_mails}"
     elif any(k in user_msg.lower() for k in ["cherche", "recherche", "actualité", "actualités", "news", "météo", "weather", "qui est", "qu'est-ce que", "what is", "search"]):
         donnees_web = recherche_web_approfondie(user_msg)
         contexte_outil = f"\n[RÉSULTATS RECHERCHE WEB] :\n{donnees_web}"
 
-    prompt_final = user_msg + contexte_outil
+    consigne_langue = (
+        "\n[INSTRUCTION STRICTE : Réponds uniquement en ANGLAIS et appelle l'utilisateur Alix.]"
+        if langue == "en"
+        else "\n[INSTRUCTION STRICTE : Réponds uniquement en FRANÇAIS et appelle l'utilisateur Alix.]"
+    )
+
+    prompt_final = user_msg + contexte_outil + consigne_langue
     conversation_history.append({"role": "user", "content": prompt_final})
     if len(conversation_history) > 12:
         conversation_history[:] = [conversation_history[0]] + conversation_history[-10:]
@@ -211,7 +228,10 @@ async def chat_endpoint(req: ChatRequest):
         clean_reply = raw_reply
 
     clean_reply_tts = re.sub(r"[*#_`]", "", clean_reply)
-    audio_b64 = await generer_audio_base64(clean_reply_tts, langue)
+    try:
+        audio_b64 = await generer_audio_base64(clean_reply_tts, langue)
+    except Exception:
+        audio_b64 = ""
 
     return JSONResponse({
         "reply": clean_reply,
@@ -222,11 +242,13 @@ async def chat_endpoint(req: ChatRequest):
 
 
 @app.post("/voice")
-async def voice_endpoint(audio: UploadFile = File(...)):
+async def voice_endpoint(audio: UploadFile = File(...), lang_hint: str = Form("fr")):
     audio_data = await audio.read()
+    code_whisper = "en" if lang_hint.startswith("en") else "fr"
     transcription = client.audio.transcriptions.create(
         file=("voice.webm", audio_data),
         model="whisper-large-v3-turbo",
+        language=code_whisper,
     )
     texte = transcription.text.strip()
 
@@ -237,7 +259,7 @@ async def voice_endpoint(audio: UploadFile = File(...)):
     if len(texte) < 2 or texte.lower() in hallucinations:
         return JSONResponse({"transcript": "", "reply": "", "audio": "", "action_url": None})
 
-    resp = await chat_endpoint(ChatRequest(message=texte))
+    resp = await chat_endpoint(ChatRequest(message=texte, lang_hint=lang_hint))
     parsed = json.loads(resp.body.decode("utf-8"))
     parsed["transcript"] = texte
     return JSONResponse(parsed)
@@ -264,32 +286,33 @@ async def index():
     color: var(--cyan); height: 100dvh; display: flex; flex-direction: column; overflow: hidden;
   }
   header {
-    padding: 12px 16px; display: flex; justify-content: space-between; align-items: center;
+    padding: 12px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
     border-bottom: 1px solid var(--cyan-dim); background: rgba(5, 10, 18, 0.85);
   }
-  .title { font-weight: bold; letter-spacing: 2px; font-size: 1rem; }
-  .live-badge {
-    padding: 6px 12px; border-radius: 20px; border: 1px solid var(--cyan);
-    background: transparent; color: var(--cyan); font-size: 0.75rem; font-weight: bold;
+  .title { font-weight: bold; letter-spacing: 2px; font-size: 0.95rem; }
+  .header-btns { display: flex; gap: 8px; align-items: center; }
+  .hud-pill {
+    padding: 6px 11px; border-radius: 20px; border: 1px solid var(--cyan);
+    background: rgba(0, 229, 255, 0.08); color: var(--cyan); font-size: 0.75rem; font-weight: bold;
     cursor: pointer; transition: all 0.25s; letter-spacing: 1px;
   }
-  .live-badge.active {
+  .hud-pill.active {
     background: var(--green); color: #000; border-color: var(--green);
     box-shadow: 0 0 15px var(--green);
   }
   .reactor-container {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    padding: 16px 0 8px 0; position: relative;
+    padding: 14px 0 6px 0; position: relative;
   }
   .reactor {
-    width: 110px; height: 110px; border-radius: 50%;
+    width: 105px; height: 105px; border-radius: 50%;
     border: 3px solid var(--cyan);
     box-shadow: 0 0 25px var(--cyan-dim), inset 0 0 20px var(--cyan-dim);
     display: flex; align-items: center; justify-content: center;
     transition: all 0.3s ease; cursor: pointer; position: relative;
   }
   .reactor::before {
-    content: ''; width: 76px; height: 76px; border-radius: 50%;
+    content: ''; width: 72px; height: 72px; border-radius: 50%;
     border: 2px dashed var(--cyan); animation: spin 10s linear infinite;
   }
   .reactor.listening {
@@ -303,7 +326,7 @@ async def index():
   @keyframes spin { 100% { transform: rotate(360deg); } }
   @keyframes pulse { from { transform: scale(1); } to { transform: scale(1.08); } }
   #status {
-    margin-top: 10px; font-size: 0.8rem; letter-spacing: 1.5px; text-transform: uppercase;
+    margin-top: 8px; font-size: 0.78rem; letter-spacing: 1.5px; text-transform: uppercase;
     color: #7dd3fc;
   }
   .quick-bar {
@@ -344,7 +367,10 @@ async def index():
 
 <header>
   <div class="title">J.A.R.V.I.S.</div>
-  <button id="liveBtn" class="live-badge" onclick="toggleLiveMode()">📞 LIVE CALL : OFF</button>
+  <div class="header-btns">
+    <button id="langBtn" class="hud-pill" onclick="toggleLang()">🌐 FR</button>
+    <button id="liveBtn" class="hud-pill" onclick="toggleLiveMode()">📞 LIVE : OFF</button>
+  </div>
 </header>
 
 <div class="reactor-container">
@@ -375,7 +401,9 @@ async def index():
   const chatEl = document.getElementById("chat");
   const player = document.getElementById("player");
   const liveBtn = document.getElementById("liveBtn");
+  const langBtn = document.getElementById("langBtn");
 
+  let currentLang = "fr";
   let liveMode = false;
   let isRecording = false;
   let isSpeaking = false;
@@ -385,6 +413,11 @@ async def index():
   let audioCtx = null;
   let analyser = null;
   let vadInterval = null;
+
+  function toggleLang() {
+    currentLang = (currentLang === "fr") ? "en" : "fr";
+    langBtn.textContent = (currentLang === "fr") ? "🌐 FR" : "🌐 EN";
+  }
 
   function addMessage(text, sender) {
     if (!text) return;
@@ -418,7 +451,7 @@ async def index():
   async function triggerIncomingCall() {
     setStatus("INCOMING CALL...", "speaking");
     try {
-      const res = await fetch("/incoming-call?lang=fr");
+      const res = await fetch("/incoming-call?lang=" + currentLang);
       const data = await res.json();
       handleJarvisResponse(data);
     } catch (e) {
@@ -429,12 +462,12 @@ async def index():
   async function toggleLiveMode() {
     liveMode = !liveMode;
     if (liveMode) {
-      liveBtn.textContent = "📞 LIVE CALL : ON";
+      liveBtn.textContent = "📞 LIVE : ON";
       liveBtn.classList.add("active");
       await initAudioStream();
       startVADLoop();
     } else {
-      liveBtn.textContent = "📞 LIVE CALL : OFF";
+      liveBtn.textContent = "📞 LIVE : OFF";
       liveBtn.classList.remove("active");
       stopVADLoop();
       if (isRecording && mediaRecorder) mediaRecorder.stop();
@@ -516,7 +549,7 @@ async def index():
     if (!isRecording) {
       await initAudioStream();
       startRecordingChunk();
-      setStatus("LISTENING, SIR...", "listening");
+      setStatus("LISTENING, ALIX...", "listening");
     } else {
       stopRecordingAndSend();
     }
@@ -526,6 +559,7 @@ async def index():
     setStatus("PROCESSING...");
     const formData = new FormData();
     formData.append("audio", blob, "voice.webm");
+    formData.append("lang_hint", currentLang);
     try {
       const res = await fetch("/voice", { method: "POST", body: formData });
       const data = await res.json();
@@ -548,53 +582,4 @@ async def index():
     addMessage(msg, "user");
     setStatus("PROCESSING...");
     try {
-      const res = await fetch("/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: msg })
-      });
-      const data = await res.json();
-      handleJarvisResponse(data);
-    } catch (err) {
-      setStatus("CONNECTION ERROR");
-    }
-  }
-
-  function handleJarvisResponse(data) {
-    if (!data.reply) {
-      if (liveMode) setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
-      else setStatus("SYSTEMS ONLINE");
-      return;
-    }
-
-    addMessage(data.reply, "jarvis");
-
-    if (data.action_url) {
-      window.open(data.action_url, "_blank");
-    }
-
-    if (data.audio) {
-      isSpeaking = true;
-      setStatus("SPEAKING...", "speaking");
-      player.src = "data:audio/mp3;base64," + data.audio;
-      player.onended = () => {
-        isSpeaking = false;
-        if (liveMode) {
-          setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
-        } else {
-          setStatus("SYSTEMS ONLINE");
-        }
-      };
-      player.play().catch(() => {
-        isSpeaking = false;
-        setStatus(liveMode ? "LIVE — EN ATTENTE DE VOIX..." : "SYSTEMS ONLINE");
-      });
-    } else if (liveMode) {
-      setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
-    } else {
-      setStatus("SYSTEMS ONLINE");
-    }
-  }
-</script>
-</body>
-</html>"""
+      const res
