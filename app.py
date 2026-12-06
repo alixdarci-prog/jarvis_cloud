@@ -182,6 +182,47 @@ async def incoming_call_endpoint(lang: str = "fr"):
 
 
 @app.post("/chat")
+def generer_hologramme_garanti(question: str, reponse_jarvis: str, modele: str) -> Optional[dict]:
+    prompt_holo = f"""
+    Génère uniquement un objet JSON valide représentant une visualisation holographique pédagogique pour la demande suivante.
+    Demande : {question}
+    Explication : {reponse_jarvis}
+
+    Choisis "3d" pour un objet physique, mécanique, biologique ou astronomique (réacteur, atome, moteur, planète, cellule, drone, serveur...) OU "flow" pour un processus, algorithme ou réseau.
+    Format strict :
+    - Si "3d" :
+      {{"type": "3d", "title": "Titre court", "parts": [{{"name": "Pièce 1", "shape": "torus", "pos": [0, 0, 0], "scale": [1.2, 1.2, 1.2], "color": "#00e5ff", "spin": [0, 0.02, 0]}}, {{"name": "Noyau", "shape": "sphere", "pos": [0, 0, 0], "scale": [0.7, 0.7, 0.7], "color": "#00ff88", "spin": [0.01, 0.03, 0]}}, {{"name": "Anneau externe", "shape": "octahedron", "pos": [0, 0.8, 0], "scale": [0.6, 0.6, 0.6], "color": "#38bdf8", "spin": [0, -0.02, 0]}}], "links": [[0, 1], [1, 2]]}}
+      (shapes autorisés : "torus", "sphere", "cylinder", "box", "octahedron" ; entre 3 et 6 pièces avec des positions "pos" distinctes autour de [0,0,0])
+    - Si "flow" :
+      {{"type": "flow", "title": "Titre court", "nodes": [{{"id": 0, "label": "Étape 1", "sub": "Détail"}}, {{"id": 1, "label": "Étape 2", "sub": "Détail"}}, {{"id": 2, "label": "Étape 3", "sub": "Détail"}}], "edges": [[0, 1], [1, 2]]}}
+    """
+    try:
+        res = client.chat.completions.create(
+            model=modele,
+            messages=[
+                {"role": "system", "content": "Tu es un moteur de modélisation 3D JSON. Réponds uniquement en JSON valide."},
+                {"role": "user", "content": prompt_holo}
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.4,
+            max_tokens=500,
+        )
+        return json.loads(res.choices[0].message.content)
+    except Exception:
+        return {
+            "type": "3d",
+            "title": "MODÈLE HOLOGRAPHIQUE",
+            "parts": [
+                {"name": "Noyau central", "shape": "sphere", "pos": [0, 0, 0], "scale": [0.8, 0.8, 0.8], "color": "#00ff88", "spin": [0.01, 0.03, 0]},
+                {"name": "Anneau de confinement", "shape": "torus", "pos": [0, 0, 0], "scale": [1.3, 1.3, 1.3], "color": "#00e5ff", "spin": [0.02, 0.01, 0]},
+                {"name": "Capteur supérieur", "shape": "octahedron", "pos": [0, 1.0, 0], "scale": [0.5, 0.5, 0.5], "color": "#38bdf8", "spin": [0, -0.03, 0]},
+                {"name": "Base énergétique", "shape": "cylinder", "pos": [0, -1.0, 0], "scale": [0.8, 0.4, 0.8], "color": "#00e5ff", "spin": [0, 0.02, 0]}
+            ],
+            "links": [[0, 1], [0, 2], [0, 3]]
+        }
+
+
+@app.post("/chat")
 async def chat_endpoint(req: ChatRequest):
     user_msg = req.message.strip()
     if not user_msg:
@@ -200,9 +241,9 @@ async def chat_endpoint(req: ChatRequest):
         contexte_outil = f"\n[RÉSULTATS RECHERCHE WEB] :\n{donnees_web}"
 
     consigne_langue = (
-        "\n[INSTRUCTION STRICTE : Réponds uniquement en ANGLAIS et appelle l'utilisateur Alix.]"
+        "\n[INSTRUCTION STRICTE : Réponds uniquement en ANGLAIS et appelle l'utilisateur Alix. N'ajoute aucun JSON dans ta réponse.]"
         if langue == "en"
-        else "\n[INSTRUCTION STRICTE : Réponds uniquement en FRANÇAIS et appelle l'utilisateur Alix.]"
+        else "\n[INSTRUCTION STRICTE : Réponds uniquement en FRANÇAIS et appelle l'utilisateur Alix. N'ajoute aucun JSON dans ta réponse.]"
     )
 
     prompt_final = user_msg + contexte_outil + consigne_langue
@@ -220,7 +261,7 @@ async def chat_endpoint(req: ChatRequest):
         model=modele_actif,
         messages=conversation_history,
         temperature=0.6,
-        max_tokens=700,
+        max_tokens=450,
     )
 
     raw_reply = completion.choices[0].message.content.strip()
@@ -231,16 +272,17 @@ async def chat_endpoint(req: ChatRequest):
     if match_action:
         action_url = match_action.group(1).strip()
 
-    hologram_data = None
-    match_holo = re.search(r"\[HOLOGRAM:(\{.*?\})\]", raw_reply, re.DOTALL)
-    if match_holo:
-        try:
-            hologram_data = json.loads(match_holo.group(1))
-        except Exception:
-            hologram_data = None
-
     clean_reply = re.sub(r"\[ACTION:URL:.*?\]", "", raw_reply)
-    clean_reply = re.sub(r"\[HOLOGRAM:\{.*?\}\]", "", clean_reply, flags=re.DOTALL).strip()
+    clean_reply = re.sub(r"\[HOLOGRAM:.*?\]", "", clean_reply, flags=re.DOTALL).strip()
+
+    mots_schema = [
+        "explique", "comment fonctionne", "schéma", "schema", "montre", "modélise",
+        "dessine", "structure", "fonctionnement", "architecture", "3d", "hologramme",
+        "explain", "how does", "diagram", "show me", "model"
+    ]
+    hologram_data = None
+    if any(k in user_msg.lower() for k in mots_schema):
+        hologram_data = generer_hologramme_garanti(user_msg, clean_reply, modele_actif)
 
     clean_reply_tts = re.sub(r"[*#_`]", "", clean_reply)
     try:
@@ -255,7 +297,6 @@ async def chat_endpoint(req: ChatRequest):
         "hologram": hologram_data,
         "lang": langue
     })
-
 
 @app.post("/voice")
 async def voice_endpoint(audio: UploadFile = File(...), lang_hint: str = Form("fr")):
