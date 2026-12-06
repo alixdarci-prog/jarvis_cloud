@@ -186,11 +186,17 @@ async def chat_endpoint(req: ChatRequest):
     if len(conversation_history) > 12:
         conversation_history[:] = [conversation_history[0]] + conversation_history[-10:]
 
+    modeles_dispos = [
+        m.id for m in client.models.list().data
+        if not any(x in m.id.lower() for x in ["whisper", "guard", "tts", "embed", "vision"])
+    ]
+    modele_actif = modeles_dispos[0] if modeles_dispos else "openai/gpt-oss-120b"
+
     completion = client.chat.completions.create(
-    model="llama-3.1-8b-instant",
-    messages=conversation_history,
-    temperature=0.6,
-    max_tokens=350,
+        model=modele_actif,
+        messages=conversation_history,
+        temperature=0.6,
+        max_tokens=350,
     )
 
     raw_reply = completion.choices[0].message.content.strip()
