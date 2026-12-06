@@ -582,4 +582,53 @@ async def index():
     addMessage(msg, "user");
     setStatus("PROCESSING...");
     try {
-      const res
+      const res = await fetch("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: msg, lang_hint: currentLang })
+      });
+      const data = await res.json();
+      handleJarvisResponse(data);
+    } catch (err) {
+      setStatus("CONNECTION ERROR");
+    }
+  }
+
+  function handleJarvisResponse(data) {
+    if (!data.reply) {
+      if (liveMode) setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+      else setStatus("SYSTEMS ONLINE");
+      return;
+    }
+
+    addMessage(data.reply, "jarvis");
+
+    if (data.action_url) {
+      window.open(data.action_url, "_blank");
+    }
+
+    if (data.audio) {
+      isSpeaking = true;
+      setStatus("SPEAKING...", "speaking");
+      player.src = "data:audio/mp3;base64," + data.audio;
+      player.onended = () => {
+        isSpeaking = false;
+        if (liveMode) {
+          setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+        } else {
+          setStatus("SYSTEMS ONLINE");
+        }
+      };
+      player.play().catch(() => {
+        isSpeaking = false;
+        setStatus(liveMode ? "LIVE — EN ATTENTE DE VOIX..." : "SYSTEMS ONLINE");
+      });
+    } else if (liveMode) {
+      setStatus("LIVE — EN ATTENTE DE VOIX...", "listening");
+    } else {
+      setStatus("SYSTEMS ONLINE");
+    }
+  }
+</script>
+</body>
+</html>"""
