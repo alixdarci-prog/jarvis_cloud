@@ -36,7 +36,7 @@ Règles strictes :
 1. IDENTITÉ : Appelle toujours l'utilisateur "Alix" (jamais "Monsieur" ni "Sir").
 2. LANGUE : Réponds STRICTEMENT en français si l'utilisateur parle français ou si le mode FR est actif, et STRICTEMENT en anglais s'il parle anglais ou si le mode EN est actif.
 3. TON : Calme, flegmatique, britannique, légèrement pince-sans-rire, efficace et loyal.
-4. FORMAT VOCAL : Tes réponses sont lues à voix haute. Sois concis (2 à 4 phrases maximum). N'utilise JAMAIS de Markdown (*, #, listes à puces), d'émojis ni de JSON dans ta réponse.
+4. FORMAT VOCAL : Tes réponses sont lues à voix haute. Sois clair, pédagogique et structuré (3 à 4 phrases maximum). N'utilise JAMAIS de Markdown (*, #, listes à puces), d'émojis ni de JSON dans ta réponse.
 5. ACTIONS & OUTILS :
    - Ouvrir une URL : [ACTION:URL:<url_complete>]
    - WhatsApp : [ACTION:URL:https://wa.me/?text=<message_encode_url>]
@@ -154,45 +154,86 @@ def recherche_web_approfondie(requete: str) -> str:
         return f"Recherche web indisponible ({e}). Réponds avec tes connaissances générales."
 
 
-def rechercher_image_hologramme_b64(sujet: str) -> tuple[Optional[str], str]:
-    """Cherche un schéma/blueprint sur Internet et le transforme en hologramme cyan Stark."""
+def styliser_image_hologramme(img_bytes: bytes) -> Optional[str]:
+    if not HAS_PIL:
+        return None
+    try:
+        img = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
+        # Fond blanc pour gérer les PNG/SVG transparents
+        fond = Image.new("RGBA", img.size, (255, 255, 255, 255))
+        fond.paste(img, (0, 0), img)
+        gris = fond.convert("L")
+        gris.thumbnail((480, 320))
+        pixels = list(gris.getdata())
+        if sum(pixels) / max(len(pixels), 1) > 130:
+            gris = ImageOps.invert(gris)
+        gris = ImageOps.autocontrast(gris, cutoff=2)
+        contours = gris.filter(ImageFilter.FIND_EDGES)
+        fusion = Image.blend(gris, contours, 0.3)
+        holo_colored = ImageOps.colorize(fusion, black="#020812", mid="#0077b6", white="#00f5ff")
+        buf = io.BytesIO()
+        holo_colored.save(buf, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+    except Exception:
+        return None
+
+
+def rechercher_image_wikimedia_et_web(mot_cle_en: str, sujet_fr: str) -> tuple[Optional[str], str]:
+    """Cherche en priorité un vrai schéma sur Wikimedia Commons (fiable sur Render), puis DDGS."""
+    headers = {"User-Agent": "JarvisHUD/1.0 (contact@jarvis-hud.local)"}
+
+    # 1. API Wikimedia Commons (schémas techniques & scientifiques libres)
+    for query in [f"{mot_cle_en} diagram", f"{mot_cle_en} schematic", mot_cle_en, sujet_fr]:
+        try:
+            params = {
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrsearch": f"filetype:bitmap|drawing {query}",
+                "gsrnamespace": 6,
+                "gsrlimit": 5,
+                "prop": "imageinfo",
+                "iiprop": "url",
+                "iiurlwidth": 520,
+            }
+            r = requests.get("https://commons.wikimedia.org/w/api.php", params=params, headers=headers, timeout=4)
+            if r.status_code == 200:
+                pages = r.json().get("query", {}).get("pages", {})
+                for page in pages.values():
+                    ii = page.get("imageinfo", [{}])[0]
+                    thumb_url = ii.get("thumburl") or ii.get("url")
+                    if not thumb_url:
+                        continue
+                    img_resp = requests.get(thumb_url, headers=headers, timeout=4)
+                    if img_resp.status_code == 200 and len(img_resp.content) > 1000:
+                        titre = page.get("title", "").replace("File:", "").rsplit(".", 1)[0][:45]
+                        b64_holo = styliser_image_hologramme(img_resp.content)
+                        return (b64_holo or thumb_url), (titre or sujet_fr.upper())
+        except Exception:
+            continue
+
+    # 2. Secours via DuckDuckGo Images
     try:
         with DDGS() as ddgs:
-            results = list(ddgs.images(f"{sujet} schematic diagram blueprint", max_results=5))
-        for r in results:
-            url_img = r.get("image")
+            results = list(ddgs.images(f"{mot_cle_en} diagram", max_results=4))
+        for res in results:
+            url_img = res.get("image")
             if not url_img:
                 continue
             try:
-                resp = requests.get(url_img, timeout=3.5, headers={"User-Agent": "Mozilla/5.0"})
-                if resp.status_code != 200:
-                    continue
-                titre_img = (r.get("title") or sujet)[:45]
-                if HAS_PIL:
-                    img = Image.open(io.BytesIO(resp.content)).convert("L")
-                    img.thumbnail((420, 280))
-                    # Si fond clair, inversion pour obtenir un blueprint lumineux sur fond noir
-                    pixels = list(img.getdata())
-                    if sum(pixels) / max(len(pixels), 1) > 135:
-                        img = ImageOps.invert(img)
-                    img = ImageOps.autocontrast(img, cutoff=2)
-                    contours = img.filter(ImageFilter.FIND_EDGES)
-                    fusion = Image.blend(img, contours, 0.35)
-                    holo_colored = ImageOps.colorize(fusion, black="#020812", mid="#0077b6", white="#00f5ff")
-                    buf = io.BytesIO()
-                    holo_colored.save(buf, format="PNG")
-                    b64_str = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
-                    return b64_str, titre_img
-                else:
-                    return url_img, titre_img
+                img_resp = requests.get(url_img, headers=headers, timeout=3)
+                if img_resp.status_code == 200 and len(img_resp.content) > 1000:
+                    b64_holo = styliser_image_hologramme(img_resp.content)
+                    return (b64_holo or url_img), (res.get("title") or sujet_fr)[:45]
             except Exception:
                 continue
     except Exception:
         pass
+
     return None, ""
 
 
-def construire_hologramme(question: str, reponse_jarvis: str, modele: str) -> dict:
+def construire_hologramme_pedagogique(question: str, reponse_jarvis: str, modele: str) -> dict:
     sujet_propre = re.sub(
         r"^(explique[- ]moi|comment fonctionne|schématise|montre[- ]moi|modélise|dessine|explain|how does|show me|diagram)\s*(le fonctionnement d['’]|la structure d['’]|un |une |le |la |les |des |the |a |an )?",
         "",
@@ -202,32 +243,18 @@ def construire_hologramme(question: str, reponse_jarvis: str, modele: str) -> di
     if len(sujet_propre) < 3:
         sujet_propre = question.strip()
 
-    web_img_data, web_img_title = rechercher_image_hologramme_b64(sujet_propre)
-
-    fallback_parts = [
-        {"name": "Module Primaire", "shape": "cylinder", "pos": [-45, 0, 0], "size": 24, "color": "#00e5ff"},
-        {"name": "Noyau Central", "shape": "sphere", "pos": [0, 0, 0], "size": 26, "color": "#00ff88"},
-        {"name": "Anneau Régulateur", "shape": "ring", "pos": [0, 0, 0], "size": 52, "color": "#38bdf8"},
-        {"name": "Étage de Sortie", "shape": "pyramid", "pos": [45, 0, 0], "size": 24, "color": "#00e5ff"},
-    ]
-    fallback_nodes = [
-        {"label": "1. Entrée", "sub": "Acquisition du flux initial"},
-        {"label": "2. Conversion", "sub": "Transformation au cœur du système"},
-        {"label": "3. Régulation", "sub": "Stabilisation et contrôle"},
-        {"label": "4. Sortie", "sub": "Production du résultat final"},
-    ]
-
     prompt_holo = (
-        f"Décompose '{sujet_propre}' en architecture technique réelle pour un projecteur holographique Iron Man. "
-        f"Contexte : '{reponse_jarvis}'. "
-        "Réponds UNIQUEMENT par un objet JSON valide (sans markdown) avec ce format exact : "
-        '{"mode":"3d","title":"TITRE COURT",'
-        '"parts":[{"name":"Nom réel pièce 1","shape":"cylinder","pos":[-45,0,0],"size":24,"color":"#00e5ff"},'
-        '{"name":"Nom réel pièce 2","shape":"ring","pos":[0,0,0],"size":48,"color":"#00ff88"},'
-        '{"name":"Nom réel pièce 3","shape":"sphere","pos":[0,-35,0],"size":20,"color":"#38bdf8"},'
-        '{"name":"Nom réel pièce 4","shape":"pyramid","pos":[45,0,0],"size":24,"color":"#00e5ff"}],'
-        '"nodes":[{"label":"Étape 1","sub":"Détail court"},{"label":"Étape 2","sub":"Détail court"},{"label":"Étape 3","sub":"Détail court"},{"label":"Étape 4","sub":"Détail court"}]} '
-        '(shapes autorisés : "ring", "sphere", "cylinder", "cube", "pyramid" ; 4 à 5 vraies pièces nommées avec pos x,y,z entre -55 et 55 ; "mode" = "flow" si c\'est un algorithme/processus abstrait, sinon "3d").'
+        f"Conçois un support pédagogique holographique interactif pour expliquer : '{sujet_propre}'. "
+        f"Contexte vocal : '{reponse_jarvis}'. "
+        "Réponds UNIQUEMENT par un objet JSON valide sans texte autour, avec exactement ces clés :\n"
+        "1. \"english_query\": traduction anglaise courte (2-3 mots) pour trouver un schéma sur Wikimedia (ex: 'jet engine', 'human heart', 'nuclear reactor').\n"
+        "2. \"title\": titre court en majuscules.\n"
+        "3. \"steps\": liste de 4 étapes chronologiques d'explication : "
+        "[{\"step\":1,\"title\":\"Titre étape\",\"detail\":\"Explication claire et concrète en 1 phrase\",\"active_part\":0}, ...]\n"
+        "4. \"parts\": 4 pièces 3D correspondant aux étapes : "
+        "[{\"name\":\"Nom pièce\",\"shape\":\"cylinder|ring|sphere|cube|pyramid\",\"pos\":[-45,0,0],\"size\":24,\"color\":\"#00e5ff\"}, ...]\n"
+        "5. \"svg_elements\": un schéma vectoriel 2D explicatif (coordonnées dans un cadre 320x170) composé de 4 à 6 formes/flèches avec légendes : "
+        "[{\"kind\":\"box|circle|arrow\",\"x\":40,\"y\":85,\"w\":60,\"h\":36,\"x2\":120,\"y2\":85,\"label\":\"Entrée\",\"color\":\"#00e5ff\"}]"
     )
 
     data = {}
@@ -236,7 +263,7 @@ def construire_hologramme(question: str, reponse_jarvis: str, modele: str) -> di
             model=modele,
             messages=[{"role": "user", "content": prompt_holo}],
             temperature=0.35,
-            max_tokens=480,
+            max_tokens=750,
         )
         brut = res.choices[0].message.content.strip()
         match = re.search(r"\{.*\}", brut, re.DOTALL)
@@ -245,11 +272,34 @@ def construire_hologramme(question: str, reponse_jarvis: str, modele: str) -> di
     except Exception:
         data = {}
 
+    mot_cle_en = str(data.get("english_query", sujet_propre)).strip()
+    web_img_data, web_img_title = rechercher_image_wikimedia_et_web(mot_cle_en, sujet_propre)
+
+    fallback_steps = [
+        {"step": 1, "title": "1. Entrée / Amorçage", "detail": "Admission des éléments ou données initiales dans le système.", "active_part": 0},
+        {"step": 2, "title": "2. Transformation", "detail": "Compression, réaction ou traitement au cœur du mécanisme.", "active_part": 1},
+        {"step": 3, "title": "3. Régulation", "detail": "Contrôle thermique, magnétique ou logique du flux.", "active_part": 2},
+        {"step": 4, "title": "4. Restitution", "detail": "Extraction de l'énergie ou du résultat final.", "active_part": 3},
+    ]
+    fallback_parts = [
+        {"name": "Admission", "shape": "cylinder", "pos": [-50, 0, 0], "size": 22, "color": "#00e5ff"},
+        {"name": "Cœur actif", "shape": "sphere", "pos": [-12, 0, 0], "size": 25, "color": "#00ff88"},
+        {"name": "Régulateur", "shape": "ring", "pos": [20, 0, 0], "size": 44, "color": "#38bdf8"},
+        {"name": "Éjection", "shape": "pyramid", "pos": [55, 0, 0], "size": 22, "color": "#00e5ff"},
+    ]
+    fallback_svg = [
+        {"kind": "box", "x": 15, "y": 65, "w": 65, "h": 40, "label": "1. Entrée", "color": "#00e5ff"},
+        {"kind": "arrow", "x": 80, "y": 85, "x2": 115, "y2": 85, "label": "", "color": "#00ff88"},
+        {"kind": "circle", "x": 145, "y": 85, "w": 52, "h": 52, "label": "2. Cœur", "color": "#00ff88"},
+        {"kind": "arrow", "x": 173, "y": 85, "x2": 210, "y2": 85, "label": "", "color": "#00ff88"},
+        {"kind": "box", "x": 215, "y": 65, "w": 85, "h": 40, "label": "3. Sortie", "color": "#38bdf8"},
+    ]
+
     return {
-        "mode": data.get("mode", "3d"),
-        "title": str(data.get("title", sujet_propre)).upper()[:32],
+        "title": str(data.get("title", sujet_propre)).upper()[:34],
+        "steps": data.get("steps") if isinstance(data.get("steps"), list) and len(data["steps"]) >= 2 else fallback_steps,
         "parts": data.get("parts") if isinstance(data.get("parts"), list) and len(data["parts"]) >= 2 else fallback_parts,
-        "nodes": data.get("nodes") if isinstance(data.get("nodes"), list) and len(data["nodes"]) >= 2 else fallback_nodes,
+        "svg_elements": data.get("svg_elements") if isinstance(data.get("svg_elements"), list) and len(data["svg_elements"]) >= 2 else fallback_svg,
         "web_image": web_img_data,
         "web_caption": web_img_title or sujet_propre.upper(),
     }
@@ -344,7 +394,7 @@ async def chat_endpoint(req: ChatRequest):
     ]
     hologram_data = None
     if any(k in user_msg.lower() for k in mots_schema):
-        hologram_data = construire_hologramme(user_msg, clean_reply, modele_actif)
+        hologram_data = construire_hologramme_pedagogique(user_msg, clean_reply, modele_actif)
 
     clean_reply_tts = re.sub(r"[*#_`]", "", clean_reply)
     try:
@@ -406,14 +456,14 @@ async def index():
     color: var(--cyan); height: 100dvh; display: flex; flex-direction: column; overflow: hidden;
   }
   header {
-    padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 9px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
     border-bottom: 1px solid var(--cyan-dim); background: rgba(4, 9, 17, 0.9); z-index: 10;
   }
   .title { font-weight: bold; letter-spacing: 2px; font-size: 0.95rem; }
   .header-btns { display: flex; gap: 8px; align-items: center; }
   .hud-pill {
-    padding: 6px 11px; border-radius: 20px; border: 1px solid var(--cyan);
-    background: rgba(0, 229, 255, 0.08); color: var(--cyan); font-size: 0.75rem; font-weight: bold;
+    padding: 5px 10px; border-radius: 20px; border: 1px solid var(--cyan);
+    background: rgba(0, 229, 255, 0.08); color: var(--cyan); font-size: 0.74rem; font-weight: bold;
     cursor: pointer; transition: all 0.25s; letter-spacing: 1px;
   }
   .hud-pill.active {
@@ -422,17 +472,17 @@ async def index():
   }
   .reactor-container {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    padding: 8px 0 2px 0; position: relative;
+    padding: 6px 0 2px 0; position: relative;
   }
   .reactor {
-    width: 72px; height: 72px; border-radius: 50%;
+    width: 64px; height: 64px; border-radius: 50%;
     border: 3px solid var(--cyan);
     box-shadow: 0 0 22px var(--cyan-dim), inset 0 0 18px var(--cyan-dim);
     display: flex; align-items: center; justify-content: center;
     transition: all 0.3s ease; cursor: pointer;
   }
   .reactor::before {
-    content: ''; width: 48px; height: 48px; border-radius: 50%;
+    content: ''; width: 42px; height: 42px; border-radius: 50%;
     border: 2px dashed var(--cyan); animation: spin 10s linear infinite;
   }
   .reactor.listening {
@@ -446,30 +496,30 @@ async def index():
   @keyframes spin { 100% { transform: rotate(360deg); } }
   @keyframes pulse { from { transform: scale(1); } to { transform: scale(1.08); } }
   #status {
-    margin-top: 5px; font-size: 0.70rem; letter-spacing: 1.5px; text-transform: uppercase;
+    margin-top: 4px; font-size: 0.68rem; letter-spacing: 1.5px; text-transform: uppercase;
     color: #7dd3fc;
   }
   .quick-bar {
-    display: flex; gap: 6px; padding: 6px 10px; overflow-x: auto; justify-content: flex-start;
+    display: flex; gap: 6px; padding: 5px 10px; overflow-x: auto; justify-content: flex-start;
   }
   .chip {
     background: rgba(0, 229, 255, 0.08); border: 1px solid var(--cyan-dim);
-    color: var(--cyan); padding: 6px 10px; border-radius: 14px; font-size: 0.72rem;
+    color: var(--cyan); padding: 5px 10px; border-radius: 14px; font-size: 0.72rem;
     white-space: nowrap; cursor: pointer;
   }
 
-  /* PROJECTEUR HOLOGRAPHIQUE IRON MAN (BLUEPRINT WEB + 3D + FLUX) */
+  /* PROJECTEUR PÉDAGOGIQUE ÉVOLUTIF (SCHÉMA SVG + IMAGE WEB + 3D + ÉTAPES SYNCHRONISÉES) */
   #holoStage {
-    display: none; position: relative; margin: 6px 10px; height: 285px;
+    display: none; position: relative; margin: 5px 10px; height: 325px;
     border: 1px solid var(--cyan); border-radius: 14px;
-    background: radial-gradient(circle at center, rgba(0, 229, 255, 0.16) 0%, rgba(2, 8, 18, 0.96) 85%);
+    background: radial-gradient(circle at center, rgba(0, 229, 255, 0.15) 0%, rgba(2, 8, 18, 0.97) 85%);
     box-shadow: 0 0 25px rgba(0, 229, 255, 0.25), inset 0 0 25px rgba(0, 229, 255, 0.15);
     overflow: hidden;
   }
   #holoStage.visible { display: flex; flex-direction: column; }
   .holo-hud-top {
-    padding: 7px 10px; display: flex; justify-content: space-between; align-items: center;
-    border-bottom: 1px solid rgba(0, 229, 255, 0.2); background: rgba(0, 12, 24, 0.75); z-index: 5;
+    padding: 6px 10px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid rgba(0, 229, 255, 0.22); background: rgba(0, 12, 24, 0.82); z-index: 5;
   }
   .holo-title {
     font-size: 0.72rem; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;
@@ -481,28 +531,47 @@ async def index():
     font-size: 0.65rem; padding: 3px 7px; border-radius: 7px; cursor: pointer;
   }
   .holo-btn.active { background: var(--cyan); color: #000; font-weight: bold; }
-  .holo-body { flex: 1; position: relative; width: 100%; overflow: hidden; }
+  .holo-body { flex: 1; position: relative; width: 100%; overflow: hidden; display: flex; align-items: center; justify-content: center; }
   #holoCanvas { width: 100%; height: 100%; display: block; touch-action: none; }
+  #holoSvgContainer { width: 100%; height: 100%; display: none; align-items: center; justify-content: center; padding: 4px; }
   #holoWebView {
     display: none; width: 100%; height: 100%; align-items: center; justify-content: center;
-    flex-direction: column; padding: 8px; position: relative;
+    flex-direction: column; padding: 6px;
   }
   #holoWebImg {
     max-width: 96%; max-height: 82%; border: 1px solid rgba(0, 229, 255, 0.45);
-    border-radius: 8px; box-shadow: 0 0 18px rgba(0, 229, 255, 0.3);
-    filter: contrast(1.15) brightness(1.05);
+    border-radius: 8px; box-shadow: 0 0 18px rgba(0, 229, 255, 0.35);
   }
   #holoWebCaption {
-    margin-top: 5px; font-size: 0.65rem; color: #7dd3fc; letter-spacing: 1px; text-transform: uppercase;
+    margin-top: 4px; font-size: 0.63rem; color: #7dd3fc; letter-spacing: 1px; text-transform: uppercase;
   }
-  #holoLabels {
-    padding: 5px 8px; display: flex; gap: 6px; overflow-x: auto;
-    border-top: 1px solid rgba(0, 229, 255, 0.18); background: rgba(0, 10, 20, 0.85); z-index: 5;
+
+  /* BARRE D'ÉVOLUTION PAS-À-PAS POUR COMPRENDRE */
+  .step-box {
+    padding: 7px 10px; border-top: 1px solid rgba(0, 229, 255, 0.25);
+    background: rgba(0, 14, 28, 0.92); display: flex; flex-direction: column; gap: 5px;
   }
-  .holo-tag {
-    background: rgba(0, 25, 45, 0.9); border: 1px solid var(--cyan-dim);
-    padding: 3px 8px; border-radius: 6px; font-size: 0.66rem; white-space: nowrap; color: #bae6fd;
+  .step-header {
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
   }
+  .step-badge {
+    font-size: 0.72rem; font-weight: bold; color: var(--green);
+  }
+  .step-nav { display: flex; gap: 5px; }
+  .step-nav button {
+    background: rgba(0, 255, 136, 0.14); border: 1px solid var(--green); color: var(--green);
+    font-size: 0.68rem; padding: 2px 8px; border-radius: 6px; cursor: pointer; font-weight: bold;
+  }
+  #stepDetail {
+    font-size: 0.76rem; color: #e0f2fe; line-height: 1.3;
+  }
+  .step-dots {
+    display: flex; gap: 4px;
+  }
+  .step-dot {
+    flex: 1; height: 3px; border-radius: 2px; background: rgba(0, 229, 255, 0.2); transition: background 0.3s;
+  }
+  .step-dot.active { background: var(--green); box-shadow: 0 0 8px var(--green); }
 
   #chat {
     flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;
@@ -546,7 +615,7 @@ async def index():
 </div>
 
 <div class="quick-bar">
-  <button class="chip" onclick="sendQuick('Explique-moi le fonctionnement d\\'un moteur à réaction')">🧬 Schéma 3D</button>
+  <button class="chip" onclick="sendQuick('Explique-moi le fonctionnement d\\'un turboréacteur')">🧬 Schéma 3D</button>
   <button class="chip" onclick="triggerIncomingCall()">📲 Incoming Call</button>
   <button class="chip" onclick="sendQuick('Lis mes 3 derniers mails')">📧 Mails</button>
   <button class="chip" onclick="sendQuick('Envoie un message WhatsApp')">💬 WhatsApp</button>
@@ -557,21 +626,32 @@ async def index():
   <div class="holo-hud-top">
     <div id="holoTitle" class="holo-title">HOLOGRAPHIC PROJECTION</div>
     <div class="holo-controls">
-      <button id="tabWebBtn" class="holo-btn" onclick="switchHoloTab('web')">📐 Plan</button>
-      <button id="tab3dBtn" class="holo-btn active" onclick="switchHoloTab('3d')">🧊 3D</button>
-      <button id="tabFlowBtn" class="holo-btn" onclick="switchHoloTab('flow')">⚡ Flux</button>
+      <button id="tabSvgBtn" class="holo-btn active" onclick="switchHoloTab('svg')">📊 Schéma</button>
+      <button id="tab3dBtn" class="holo-btn" onclick="switchHoloTab('3d')">🧊 3D</button>
+      <button id="tabWebBtn" class="holo-btn" onclick="switchHoloTab('web')">🖼️ Image</button>
       <button id="explodeBtn" class="holo-btn" onclick="toggleExplodeView()">💥</button>
       <button class="holo-btn" onclick="closeHologram()">✕</button>
     </div>
   </div>
   <div class="holo-body">
+    <div id="holoSvgContainer"></div>
     <canvas id="holoCanvas"></canvas>
     <div id="holoWebView">
-      <img id="holoWebImg" src="" alt="Holographic Blueprint">
+      <img id="holoWebImg" src="" alt="Holographic Diagram">
       <div id="holoWebCaption"></div>
     </div>
   </div>
-  <div id="holoLabels"></div>
+  <div class="step-box">
+    <div class="step-header">
+      <div id="stepTitle" class="step-badge">Étape 1</div>
+      <div class="step-nav">
+        <button onclick="changeStep(-1)">◀</button>
+        <button onclick="changeStep(1)">▶</button>
+      </div>
+    </div>
+    <div id="stepDetail">Analyse en cours...</div>
+    <div id="stepDots" class="step-dots"></div>
+  </div>
 </div>
 
 <div id="chat"></div>
@@ -603,9 +683,11 @@ async def index():
   let analyser = null;
   let vadInterval = null;
 
-  /* --- MOTEUR HOLOGRAPHIQUE (BLUEPRINT WEB + 3D SUR MESURE + FLUX) --- */
+  /* --- MOTEUR PÉDAGOGIQUE ÉVOLUTIF (SCHÉMA SVG + 3D + IMAGE WEB + ÉTAPES) --- */
   let currentHolo = null;
-  let activeHoloTab = "3d";
+  let activeHoloTab = "svg";
+  let currentStepIdx = 0;
+  let stepAutoTimer = null;
   let holoAnimId = null;
   let isExploded = false;
   let explodeFactor = 0;
@@ -627,6 +709,7 @@ async def index():
   function closeHologram() {
     document.getElementById("holoStage").classList.remove("visible");
     if (holoAnimId) cancelAnimationFrame(holoAnimId);
+    if (stepAutoTimer) clearInterval(stepAutoTimer);
   }
 
   function toggleExplodeView() {
@@ -634,8 +717,37 @@ async def index():
     document.getElementById("explodeBtn").classList.toggle("active", isExploded);
   }
 
+  function changeStep(delta) {
+    if (!currentHolo || !currentHolo.steps || !currentHolo.steps.length) return;
+    if (stepAutoTimer) { clearInterval(stepAutoTimer); stepAutoTimer = null; }
+    const total = currentHolo.steps.length;
+    currentStepIdx = (currentStepIdx + delta + total) % total;
+    updateStepUI();
+  }
+
+  function updateStepUI() {
+    if (!currentHolo || !currentHolo.steps || !currentHolo.steps.length) return;
+    const steps = currentHolo.steps;
+    const step = steps[currentStepIdx];
+    document.getElementById("stepTitle").textContent = `${step.title} (${currentStepIdx + 1}/${steps.length})`;
+    document.getElementById("stepDetail").textContent = step.detail || "";
+
+    const dotsEl = document.getElementById("stepDots");
+    dotsEl.innerHTML = "";
+    steps.forEach((_, idx) => {
+      const d = document.createElement("div");
+      d.className = "step-dot" + (idx <= currentStepIdx ? " active" : "");
+      dotsEl.appendChild(d);
+    });
+
+    if (activeHoloTab === "svg") {
+      renderInteractiveSVG();
+    }
+  }
+
   function renderHologram(holo) {
     currentHolo = holo;
+    currentStepIdx = 0;
     const stage = document.getElementById("holoStage");
     document.getElementById("holoTitle").textContent = holo.title || "PROJECTION HOLOGRAPHIQUE";
     stage.classList.add("visible");
@@ -653,9 +765,21 @@ async def index():
     explodeFactor = 0;
     document.getElementById("explodeBtn").classList.remove("active");
 
-    // Si une image technique web a été trouvée, on l'affiche en priorité ou selon le mode
-    const initialTab = holo.web_image ? "web" : (holo.mode === "flow" ? "flow" : "3d");
-    switchHoloTab(initialTab);
+    updateStepUI();
+    switchHoloTab("svg");
+
+    // Progression automatique des étapes pendant que J.A.R.V.I.S. explique à l'oral
+    if (stepAutoTimer) clearInterval(stepAutoTimer);
+    stepAutoTimer = setInterval(() => {
+      if (!currentHolo || !currentHolo.steps) return;
+      if (currentStepIdx < currentHolo.steps.length - 1) {
+        currentStepIdx++;
+        updateStepUI();
+      } else {
+        clearInterval(stepAutoTimer);
+        stepAutoTimer = null;
+      }
+    }, 3200);
   }
 
   function switchHoloTab(tab) {
@@ -663,175 +787,178 @@ async def index():
     activeHoloTab = tab;
     if (holoAnimId) cancelAnimationFrame(holoAnimId);
 
-    document.getElementById("tabWebBtn").classList.toggle("active", tab === "web");
+    document.getElementById("tabSvgBtn").classList.toggle("active", tab === "svg");
     document.getElementById("tab3dBtn").classList.toggle("active", tab === "3d");
-    document.getElementById("tabFlowBtn").classList.toggle("active", tab === "flow");
+    document.getElementById("tabWebBtn").classList.toggle("active", tab === "web");
     document.getElementById("explodeBtn").style.display = (tab === "3d") ? "inline-block" : "none";
 
+    const svgCont = document.getElementById("holoSvgContainer");
     const webView = document.getElementById("holoWebView");
-    const labelsEl = document.getElementById("holoLabels");
-    labelsEl.innerHTML = "";
+
+    svgCont.style.display = "none";
+    holoCanvas.style.display = "none";
+    webView.style.display = "none";
 
     if (tab === "web") {
-      holoCanvas.style.display = "none";
       webView.style.display = "flex";
-      (currentHolo.parts || []).forEach(p => {
-        const tag = document.createElement("div");
-        tag.className = "holo-tag";
-        tag.textContent = `◈ ${p.name}`;
-        labelsEl.appendChild(tag);
-      });
-      return;
+    } else if (tab === "svg") {
+      svgCont.style.display = "flex";
+      renderInteractiveSVG();
+    } else {
+      holoCanvas.style.display = "block";
+      start3DRenderer();
     }
+  }
 
-    webView.style.display = "none";
-    holoCanvas.style.display = "block";
+  function renderInteractiveSVG() {
+    const svgCont = document.getElementById("holoSvgContainer");
+    const elems = currentHolo.svg_elements || [];
+    const activePart = (currentHolo.steps && currentHolo.steps[currentStepIdx])
+      ? currentHolo.steps[currentStepIdx].active_part
+      : currentStepIdx;
+
+    let boxIndex = 0;
+    let shapesMarkup = `
+      <defs>
+        <marker id="arrowGreen" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+          <path d="M0,0 L0,6 L7,3 z" fill="#00ff88" />
+        </marker>
+        <filter id="glow"><feGaussianBlur stdDeviation="2.5" result="coloredBlur"/><feMerge><feMergeNode in="coloredBlur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      <g stroke="rgba(0,229,255,0.08)" stroke-width="1">
+        <line x1="0" y1="42" x2="320" y2="42"/><line x1="0" y1="85" x2="320" y2="85"/><line x1="0" y1="128" x2="320" y2="128"/>
+        <line x1="80" y1="0" x2="80" y2="170"/><line x1="160" y1="0" x2="160" y2="170"/><line x1="240" y1="0" x2="240" y2="170"/>
+      </g>
+    `;
+
+    elems.forEach(el => {
+      const kind = (el.kind || "box").toLowerCase();
+      if (kind === "arrow") {
+        shapesMarkup += `<line x1="${el.x}" y1="${el.y}" x2="${el.x2 || el.x + 35}" y2="${el.y2 || el.y}" stroke="#00ff88" stroke-width="2.2" stroke-dasharray="4 3" marker-end="url(#arrowGreen)"/>`;
+        return;
+      }
+      const isHighlighted = (boxIndex === activePart);
+      boxIndex++;
+      const stroke = isHighlighted ? "#00ff88" : (el.color || "#00e5ff");
+      const fill = isHighlighted ? "rgba(0, 255, 136, 0.24)" : "rgba(0, 229, 255, 0.10)";
+      const filterAttr = isHighlighted ? 'filter="url(#glow)"' : "";
+
+      if (kind === "circle") {
+        const r = Math.min(el.w || 46, el.h || 46) / 2;
+        shapesMarkup += `
+          <circle cx="${el.x}" cy="${el.y}" r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${isHighlighted ? 2.5 : 1.5}" ${filterAttr}/>
+          <text x="${el.x}" y="${el.y + 4}" fill="#ffffff" font-size="10" font-weight="bold" text-anchor="middle">${(el.label || "").slice(0, 14)}</text>
+        `;
+      } else {
+        const w = el.w || 70, h = el.h || 38;
+        shapesMarkup += `
+          <rect x="${el.x}" y="${el.y}" width="${w}" height="${h}" rx="7" fill="${fill}" stroke="${stroke}" stroke-width="${isHighlighted ? 2.5 : 1.5}" ${filterAttr}/>
+          <text x="${el.x + w / 2}" y="${el.y + h / 2 + 4}" fill="#ffffff" font-size="10" font-weight="bold" text-anchor="middle">${(el.label || "").slice(0, 14)}</text>
+        `;
+      }
+    });
+
+    svgCont.innerHTML = `<svg viewBox="0 0 320 170" width="100%" height="100%">${shapesMarkup}</svg>`;
+  }
+
+  function start3DRenderer() {
     const bodyEl = document.querySelector(".holo-body");
     holoCanvas.width = bodyEl.clientWidth || 340;
-    holoCanvas.height = bodyEl.clientHeight || 205;
+    holoCanvas.height = bodyEl.clientHeight || 195;
     const ctx = holoCanvas.getContext("2d");
+    const parts = currentHolo.parts || [];
 
-    if (tab === "flow") {
-      const nodes = currentHolo.nodes || [];
-      nodes.forEach((n, i) => {
-        const tag = document.createElement("div");
-        tag.className = "holo-tag";
-        tag.textContent = `${n.label}${n.sub ? " — " + n.sub : ""}`;
-        labelsEl.appendChild(tag);
-      });
-      let t = 0;
-      function loopFlow() {
-        ctx.clearRect(0, 0, holoCanvas.width, holoCanvas.height);
-        t += 0.025;
-        const nCount = Math.max(nodes.length, 1);
-        const pts = nodes.map((n, i) => ({
-          x: ((i + 0.65) / (nCount + 0.3)) * holoCanvas.width,
-          y: holoCanvas.height * 0.54 + Math.sin(i * 1.4 + t) * 14,
-          label: n.label || ("Étape " + (i + 1))
-        }));
-        for (let i = 0; i < pts.length - 1; i++) {
-          ctx.strokeStyle = "rgba(0, 229, 255, 0.45)";
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(pts[i].x, pts[i].y);
-          ctx.lineTo(pts[i + 1].x, pts[i + 1].y);
-          ctx.stroke();
-
-          const p = t % 1;
-          ctx.fillStyle = "#00ff88";
-          ctx.beginPath();
-          ctx.arc(pts[i].x + (pts[i + 1].x - pts[i].x) * p, pts[i].y + (pts[i + 1].y - pts[i].y) * p, 4, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        pts.forEach((pt, idx) => {
-          ctx.strokeStyle = "#00e5ff";
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 17 + Math.sin(t * 2 + idx) * 2.5, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.fillStyle = "rgba(0, 229, 255, 0.18)";
-          ctx.fill();
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 10px monospace";
-          ctx.textAlign = "center";
-          ctx.fillText(pt.label.slice(0, 15), pt.x, pt.y - 24);
-        });
-        holoAnimId = requestAnimationFrame(loopFlow);
-      }
-      loopFlow();
-    } else {
-      const parts = currentHolo.parts || [];
-      parts.forEach(p => {
-        const tag = document.createElement("div");
-        tag.className = "holo-tag";
-        tag.style.borderColor = p.color || "#00e5ff";
-        tag.textContent = `◈ ${p.name}`;
-        labelsEl.appendChild(tag);
-      });
-
-      function project3D(x, y, z) {
-        const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
-        const x1 = x * cosY - z * sinY;
-        const z1 = z * cosY + x * sinY;
-        const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
-        const y2 = y * cosX - z1 * sinX;
-        const z2 = z1 * cosX + y * sinX;
-        const scale = 250 / (250 + z2);
-        return { x: holoCanvas.width / 2 + x1 * scale, y: holoCanvas.height / 2 + y2 * scale, scale };
-      }
-
-      function loop3D() {
-        ctx.clearRect(0, 0, holoCanvas.width, holoCanvas.height);
-        if (!dragging) rotY += 0.015;
-        const targetExp = isExploded ? 1.7 : 0;
-        explodeFactor += (targetExp - explodeFactor) * 0.1;
-
-        ctx.strokeStyle = "rgba(0, 229, 255, 0.15)";
-        ctx.lineWidth = 1;
-        for (let g = -60; g <= 60; g += 30) {
-          const p1 = project3D(g, 55, -60), p2 = project3D(g, 55, 60);
-          ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-          const p3 = project3D(-60, 55, g), p4 = project3D(60, 55, g);
-          ctx.beginPath(); ctx.moveTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y); ctx.stroke();
-        }
-
-        const centers = [];
-        parts.forEach((part, idx) => {
-          const base = part.pos || [0, 0, 0];
-          const angle = (idx / Math.max(parts.length, 1)) * Math.PI * 2;
-          const dx = (base[0] !== 0 || base[1] !== 0 || base[2] !== 0) ? base[0] * 0.65 : Math.cos(angle) * 26;
-          const dy = (base[1] !== 0) ? base[1] * 0.65 : (idx % 2 === 0 ? -20 : 20);
-          const dz = (base[2] !== 0) ? base[2] * 0.65 : Math.sin(angle) * 26;
-
-          const proj = project3D(base[0] + dx * explodeFactor, base[1] + dy * explodeFactor, base[2] + dz * explodeFactor);
-          centers.push({ proj, name: part.name || "" });
-
-          const r = (part.size || 22) * proj.scale;
-          ctx.strokeStyle = part.color || "#00e5ff";
-          ctx.lineWidth = 2;
-
-          if (part.shape === "ring") {
-            ctx.beginPath(); ctx.ellipse(proj.x, proj.y, r, r * 0.4, rotY, 0, Math.PI * 2); ctx.stroke();
-          } else if (part.shape === "cylinder") {
-            ctx.strokeRect(proj.x - r * 0.55, proj.y - r * 0.7, r * 1.1, r * 1.4);
-            ctx.beginPath(); ctx.ellipse(proj.x, proj.y - r * 0.7, r * 0.55, r * 0.2, 0, 0, Math.PI * 2); ctx.stroke();
-          } else if (part.shape === "pyramid") {
-            ctx.beginPath();
-            ctx.moveTo(proj.x, proj.y - r * 0.85);
-            ctx.lineTo(proj.x - r * 0.75, proj.y + r * 0.65);
-            ctx.lineTo(proj.x + r * 0.75, proj.y + r * 0.65);
-            ctx.closePath(); ctx.stroke();
-          } else if (part.shape === "cube") {
-            ctx.strokeRect(proj.x - r * 0.65, proj.y - r * 0.65, r * 1.3, r * 1.3);
-          } else {
-            ctx.beginPath(); ctx.arc(proj.x, proj.y, r * 0.72, 0, Math.PI * 2); ctx.stroke();
-            ctx.beginPath(); ctx.ellipse(proj.x, proj.y, r * 0.72, r * 0.26, 0, 0, Math.PI * 2); ctx.stroke();
-          }
-        });
-
-        ctx.strokeStyle = "rgba(0, 255, 136, 0.35)";
-        ctx.setLineDash([4, 4]);
-        for (let i = 0; i < centers.length - 1; i++) {
-          ctx.beginPath();
-          ctx.moveTo(centers[i].proj.x, centers[i].proj.y);
-          ctx.lineTo(centers[i + 1].proj.x, centers[i + 1].proj.y);
-          ctx.stroke();
-        }
-        ctx.setLineDash([]);
-
-        // Étiquettes flottantes directement reliées aux pièces 3D
-        centers.forEach((c, idx) => {
-          const offsetY = (idx % 2 === 0) ? -14 : 18;
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 9px monospace";
-          ctx.textAlign = "center";
-          ctx.fillText(c.name.slice(0, 16), c.proj.x, c.proj.y + offsetY);
-        });
-
-        holoAnimId = requestAnimationFrame(loop3D);
-      }
-      loop3D();
+    function project3D(x, y, z) {
+      const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+      const x1 = x * cosY - z * sinY;
+      const z1 = z * cosY + x * sinY;
+      const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+      const y2 = y * cosX - z1 * sinX;
+      const z2 = z1 * cosX + y * sinX;
+      const scale = 250 / (250 + z2);
+      return { x: holoCanvas.width / 2 + x1 * scale, y: holoCanvas.height / 2 + y2 * scale, scale };
     }
+
+    function loop3D() {
+      ctx.clearRect(0, 0, holoCanvas.width, holoCanvas.height);
+      if (!dragging) rotY += 0.015;
+      const targetExp = isExploded ? 1.7 : 0;
+      explodeFactor += (targetExp - explodeFactor) * 0.1;
+
+      const activePart = (currentHolo.steps && currentHolo.steps[currentStepIdx])
+        ? currentHolo.steps[currentStepIdx].active_part
+        : -1;
+
+      ctx.strokeStyle = "rgba(0, 229, 255, 0.14)";
+      ctx.lineWidth = 1;
+      for (let g = -60; g <= 60; g += 30) {
+        const p1 = project3D(g, 52, -60), p2 = project3D(g, 52, 60);
+        ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+        const p3 = project3D(-60, 52, g), p4 = project3D(60, 52, g);
+        ctx.beginPath(); ctx.moveTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y); ctx.stroke();
+      }
+
+      const centers = [];
+      parts.forEach((part, idx) => {
+        const base = part.pos || [0, 0, 0];
+        const isFocus = (idx === activePart);
+        const angle = (idx / Math.max(parts.length, 1)) * Math.PI * 2;
+        const dx = (base[0] !== 0 || base[1] !== 0 || base[2] !== 0) ? base[0] * 0.65 : Math.cos(angle) * 26;
+        const dy = (base[1] !== 0) ? base[1] * 0.65 : (idx % 2 === 0 ? -20 : 20);
+        const dz = (base[2] !== 0) ? base[2] * 0.65 : Math.sin(angle) * 26;
+
+        const extraFocus = isFocus ? 0.45 : 0;
+        const proj = project3D(
+          base[0] + dx * (explodeFactor + extraFocus),
+          base[1] + dy * (explodeFactor + extraFocus),
+          base[2] + dz * (explodeFactor + extraFocus)
+        );
+        centers.push({ proj, name: part.name || "", isFocus });
+
+        const r = (part.size || 22) * proj.scale * (isFocus ? 1.18 : 1.0);
+        ctx.strokeStyle = isFocus ? "#00ff88" : (part.color || "#00e5ff");
+        ctx.lineWidth = isFocus ? 3 : 1.8;
+
+        if (part.shape === "ring") {
+          ctx.beginPath(); ctx.ellipse(proj.x, proj.y, r, r * 0.4, rotY, 0, Math.PI * 2); ctx.stroke();
+        } else if (part.shape === "cylinder") {
+          ctx.strokeRect(proj.x - r * 0.55, proj.y - r * 0.7, r * 1.1, r * 1.4);
+          ctx.beginPath(); ctx.ellipse(proj.x, proj.y - r * 0.7, r * 0.55, r * 0.2, 0, 0, Math.PI * 2); ctx.stroke();
+        } else if (part.shape === "pyramid") {
+          ctx.beginPath();
+          ctx.moveTo(proj.x, proj.y - r * 0.85);
+          ctx.lineTo(proj.x - r * 0.75, proj.y + r * 0.65);
+          ctx.lineTo(proj.x + r * 0.75, proj.y + r * 0.65);
+          ctx.closePath(); ctx.stroke();
+        } else if (part.shape === "cube") {
+          ctx.strokeRect(proj.x - r * 0.65, proj.y - r * 0.65, r * 1.3, r * 1.3);
+        } else {
+          ctx.beginPath(); ctx.arc(proj.x, proj.y, r * 0.72, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.ellipse(proj.x, proj.y, r * 0.72, r * 0.26, 0, 0, Math.PI * 2); ctx.stroke();
+        }
+      });
+
+      ctx.strokeStyle = "rgba(0, 255, 136, 0.35)";
+      ctx.setLineDash([4, 4]);
+      for (let i = 0; i < centers.length - 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(centers[i].proj.x, centers[i].proj.y);
+        ctx.lineTo(centers[i + 1].proj.x, centers[i + 1].proj.y);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      centers.forEach((c, idx) => {
+        const offsetY = (idx % 2 === 0) ? -14 : 18;
+        ctx.fillStyle = c.isFocus ? "#00ff88" : "#ffffff";
+        ctx.font = c.isFocus ? "bold 10px monospace" : "9px monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(c.name.slice(0, 16), c.proj.x, c.proj.y + offsetY);
+      });
+
+      holoAnimId = requestAnimationFrame(loop3D);
+    }
+    loop3D();
   }
 
   /* --- COMMANDES VOCALES & HUD --- */
