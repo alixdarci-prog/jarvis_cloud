@@ -1,5 +1,6 @@
 import os
 import re
+import io
 import json
 import base64
 import imaplib
@@ -14,6 +15,12 @@ from pydantic import BaseModel
 from groq import Groq
 import edge_tts
 from duckduckgo_search import DDGS
+
+try:
+    from PIL import Image, ImageFilter, ImageOps
+    HAS_PIL = True
+except Exception:
+    HAS_PIL = False
 
 app = FastAPI()
 
@@ -147,43 +154,105 @@ def recherche_web_approfondie(requete: str) -> str:
         return f"Recherche web indisponible ({e}). Réponds avec tes connaissances générales."
 
 
+def rechercher_image_hologramme_b64(sujet: str) -> tuple[Optional[str], str]:
+    """Cherche un schéma/blueprint sur Internet et le transforme en hologramme cyan Stark."""
+    try:
+        with DDGS() as ddgs:
+            results = list(ddgs.images(f"{sujet} schematic diagram blueprint", max_results=5))
+        for r in results:
+            url_img = r.get("image")
+            if not url_img:
+                continue
+            try:
+                resp = requests.get(url_img, timeout=3.5, headers={"User-Agent": "Mozilla/5.0"})
+                if resp.status_code != 200:
+                    continue
+                titre_img = (r.get("title") or sujet)[:45]
+                if HAS_PIL:
+                    img = Image.open(io.BytesIO(resp.content)).convert("L")
+                    img.thumbnail((420, 280))
+                    # Si fond clair, inversion pour obtenir un blueprint lumineux sur fond noir
+                    pixels = list(img.getdata())
+                    if sum(pixels) / max(len(pixels), 1) > 135:
+                        img = ImageOps.invert(img)
+                    img = ImageOps.autocontrast(img, cutoff=2)
+                    contours = img.filter(ImageFilter.FIND_EDGES)
+                    fusion = Image.blend(img, contours, 0.35)
+                    holo_colored = ImageOps.colorize(fusion, black="#020812", mid="#0077b6", white="#00f5ff")
+                    buf = io.BytesIO()
+                    holo_colored.save(buf, format="PNG")
+                    b64_str = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("utf-8")
+                    return b64_str, titre_img
+                else:
+                    return url_img, titre_img
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None, ""
+
+
 def construire_hologramme(question: str, reponse_jarvis: str, modele: str) -> dict:
-    fallback = {
-        "type": "3d",
-        "title": "MODÈLE HOLOGRAPHIQUE",
-        "parts": [
-            {"name": "Noyau énergétique", "shape": "sphere", "pos": [0, 0, 0], "size": 28, "color": "#00ff88"},
-            {"name": "Anneau primaire", "shape": "ring", "pos": [0, 0, 0], "size": 58, "color": "#00e5ff"},
-            {"name": "Bobine supérieure", "shape": "cube", "pos": [0, -48, 0], "size": 22, "color": "#38bdf8"},
-            {"name": "Base magnétique", "shape": "cube", "pos": [0, 48, 0], "size": 22, "color": "#00e5ff"}
-        ]
-    }
+    sujet_propre = re.sub(
+        r"^(explique[- ]moi|comment fonctionne|schématise|montre[- ]moi|modélise|dessine|explain|how does|show me|diagram)\s*(le fonctionnement d['’]|la structure d['’]|un |une |le |la |les |des |the |a |an )?",
+        "",
+        question.strip(),
+        flags=re.IGNORECASE,
+    ).strip(" ?.!:")
+    if len(sujet_propre) < 3:
+        sujet_propre = question.strip()
+
+    web_img_data, web_img_title = rechercher_image_hologramme_b64(sujet_propre)
+
+    fallback_parts = [
+        {"name": "Module Primaire", "shape": "cylinder", "pos": [-45, 0, 0], "size": 24, "color": "#00e5ff"},
+        {"name": "Noyau Central", "shape": "sphere", "pos": [0, 0, 0], "size": 26, "color": "#00ff88"},
+        {"name": "Anneau Régulateur", "shape": "ring", "pos": [0, 0, 0], "size": 52, "color": "#38bdf8"},
+        {"name": "Étage de Sortie", "shape": "pyramid", "pos": [45, 0, 0], "size": 24, "color": "#00e5ff"},
+    ]
+    fallback_nodes = [
+        {"label": "1. Entrée", "sub": "Acquisition du flux initial"},
+        {"label": "2. Conversion", "sub": "Transformation au cœur du système"},
+        {"label": "3. Régulation", "sub": "Stabilisation et contrôle"},
+        {"label": "4. Sortie", "sub": "Production du résultat final"},
+    ]
+
     prompt_holo = (
-        f"Crée un schéma holographique JSON pour : '{question}'. "
+        f"Décompose '{sujet_propre}' en architecture technique réelle pour un projecteur holographique Iron Man. "
         f"Contexte : '{reponse_jarvis}'. "
-        "Réponds UNIQUEMENT par un objet JSON brut sans texte ni balise markdown. "
-        "Si c'est un objet physique/scientifique (réacteur, moteur, atome, système, planète), utilise : "
-        '{"type":"3d","title":"TITRE","parts":[{"name":"Nom","shape":"sphere|ring|cube","pos":[x,y,z],"size":25,"color":"#00e5ff"}]} '
-        "(4 à 5 pièces avec x,y,z entre -60 et 60). "
-        "Si c'est un processus, algorithme ou réseau, utilise : "
-        '{"type":"flow","title":"TITRE","nodes":[{"label":"Étape 1","sub":"Détail"},{"label":"Étape 2","sub":"Détail"},{"label":"Étape 3","sub":"Détail"}]}'
+        "Réponds UNIQUEMENT par un objet JSON valide (sans markdown) avec ce format exact : "
+        '{"mode":"3d","title":"TITRE COURT",'
+        '"parts":[{"name":"Nom réel pièce 1","shape":"cylinder","pos":[-45,0,0],"size":24,"color":"#00e5ff"},'
+        '{"name":"Nom réel pièce 2","shape":"ring","pos":[0,0,0],"size":48,"color":"#00ff88"},'
+        '{"name":"Nom réel pièce 3","shape":"sphere","pos":[0,-35,0],"size":20,"color":"#38bdf8"},'
+        '{"name":"Nom réel pièce 4","shape":"pyramid","pos":[45,0,0],"size":24,"color":"#00e5ff"}],'
+        '"nodes":[{"label":"Étape 1","sub":"Détail court"},{"label":"Étape 2","sub":"Détail court"},{"label":"Étape 3","sub":"Détail court"},{"label":"Étape 4","sub":"Détail court"}]} '
+        '(shapes autorisés : "ring", "sphere", "cylinder", "cube", "pyramid" ; 4 à 5 vraies pièces nommées avec pos x,y,z entre -55 et 55 ; "mode" = "flow" si c\'est un algorithme/processus abstrait, sinon "3d").'
     )
+
+    data = {}
     try:
         res = client.chat.completions.create(
             model=modele,
             messages=[{"role": "user", "content": prompt_holo}],
-            temperature=0.3,
-            max_tokens=350,
+            temperature=0.35,
+            max_tokens=480,
         )
         brut = res.choices[0].message.content.strip()
         match = re.search(r"\{.*\}", brut, re.DOTALL)
         if match:
             data = json.loads(match.group(0))
-            if data.get("type") in ("3d", "flow"):
-                return data
     except Exception:
-        pass
-    return fallback
+        data = {}
+
+    return {
+        "mode": data.get("mode", "3d"),
+        "title": str(data.get("title", sujet_propre)).upper()[:32],
+        "parts": data.get("parts") if isinstance(data.get("parts"), list) and len(data["parts"]) >= 2 else fallback_parts,
+        "nodes": data.get("nodes") if isinstance(data.get("nodes"), list) and len(data["nodes"]) >= 2 else fallback_nodes,
+        "web_image": web_img_data,
+        "web_caption": web_img_title or sujet_propre.upper(),
+    }
 
 
 async def generer_audio_base64(texte: str, langue: str) -> str:
@@ -353,17 +422,17 @@ async def index():
   }
   .reactor-container {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    padding: 10px 0 4px 0; position: relative;
+    padding: 8px 0 2px 0; position: relative;
   }
   .reactor {
-    width: 80px; height: 80px; border-radius: 50%;
+    width: 72px; height: 72px; border-radius: 50%;
     border: 3px solid var(--cyan);
     box-shadow: 0 0 22px var(--cyan-dim), inset 0 0 18px var(--cyan-dim);
     display: flex; align-items: center; justify-content: center;
     transition: all 0.3s ease; cursor: pointer;
   }
   .reactor::before {
-    content: ''; width: 54px; height: 54px; border-radius: 50%;
+    content: ''; width: 48px; height: 48px; border-radius: 50%;
     border: 2px dashed var(--cyan); animation: spin 10s linear infinite;
   }
   .reactor.listening {
@@ -377,7 +446,7 @@ async def index():
   @keyframes spin { 100% { transform: rotate(360deg); } }
   @keyframes pulse { from { transform: scale(1); } to { transform: scale(1.08); } }
   #status {
-    margin-top: 6px; font-size: 0.72rem; letter-spacing: 1.5px; text-transform: uppercase;
+    margin-top: 5px; font-size: 0.70rem; letter-spacing: 1.5px; text-transform: uppercase;
     color: #7dd3fc;
   }
   .quick-bar {
@@ -389,40 +458,54 @@ async def index():
     white-space: nowrap; cursor: pointer;
   }
 
-  /* PROJECTEUR HOLOGRAPHIQUE NATIF (SANS CDN) */
+  /* PROJECTEUR HOLOGRAPHIQUE IRON MAN (BLUEPRINT WEB + 3D + FLUX) */
   #holoStage {
-    display: none; position: relative; margin: 6px 12px; height: 240px;
+    display: none; position: relative; margin: 6px 10px; height: 285px;
     border: 1px solid var(--cyan); border-radius: 14px;
-    background: radial-gradient(circle at center, rgba(0, 229, 255, 0.16) 0%, rgba(2, 8, 18, 0.95) 85%);
+    background: radial-gradient(circle at center, rgba(0, 229, 255, 0.16) 0%, rgba(2, 8, 18, 0.96) 85%);
     box-shadow: 0 0 25px rgba(0, 229, 255, 0.25), inset 0 0 25px rgba(0, 229, 255, 0.15);
     overflow: hidden;
   }
-  #holoStage.visible { display: block; }
+  #holoStage.visible { display: flex; flex-direction: column; }
   .holo-hud-top {
-    position: absolute; top: 8px; left: 12px; right: 12px;
-    display: flex; justify-content: space-between; align-items: center; z-index: 5;
+    padding: 7px 10px; display: flex; justify-content: space-between; align-items: center;
+    border-bottom: 1px solid rgba(0, 229, 255, 0.2); background: rgba(0, 12, 24, 0.75); z-index: 5;
   }
   .holo-title {
-    font-size: 0.74rem; font-weight: bold; letter-spacing: 1.5px; text-transform: uppercase;
-    color: #fff; text-shadow: 0 0 8px var(--cyan);
+    font-size: 0.72rem; font-weight: bold; letter-spacing: 1px; text-transform: uppercase;
+    color: #fff; text-shadow: 0 0 8px var(--cyan); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .holo-controls { display: flex; gap: 6px; }
+  .holo-controls { display: flex; gap: 4px; flex-shrink: 0; }
   .holo-btn {
-    background: rgba(0, 229, 255, 0.2); border: 1px solid var(--cyan); color: #fff;
-    font-size: 0.68rem; padding: 4px 8px; border-radius: 8px; cursor: pointer;
+    background: rgba(0, 229, 255, 0.14); border: 1px solid var(--cyan); color: #fff;
+    font-size: 0.65rem; padding: 3px 7px; border-radius: 7px; cursor: pointer;
   }
+  .holo-btn.active { background: var(--cyan); color: #000; font-weight: bold; }
+  .holo-body { flex: 1; position: relative; width: 100%; overflow: hidden; }
   #holoCanvas { width: 100%; height: 100%; display: block; touch-action: none; }
+  #holoWebView {
+    display: none; width: 100%; height: 100%; align-items: center; justify-content: center;
+    flex-direction: column; padding: 8px; position: relative;
+  }
+  #holoWebImg {
+    max-width: 96%; max-height: 82%; border: 1px solid rgba(0, 229, 255, 0.45);
+    border-radius: 8px; box-shadow: 0 0 18px rgba(0, 229, 255, 0.3);
+    filter: contrast(1.15) brightness(1.05);
+  }
+  #holoWebCaption {
+    margin-top: 5px; font-size: 0.65rem; color: #7dd3fc; letter-spacing: 1px; text-transform: uppercase;
+  }
   #holoLabels {
-    position: absolute; bottom: 8px; left: 10px; right: 10px;
-    display: flex; gap: 6px; overflow-x: auto; z-index: 5;
+    padding: 5px 8px; display: flex; gap: 6px; overflow-x: auto;
+    border-top: 1px solid rgba(0, 229, 255, 0.18); background: rgba(0, 10, 20, 0.85); z-index: 5;
   }
   .holo-tag {
-    background: rgba(0, 15, 30, 0.88); border: 1px solid var(--cyan-dim);
-    padding: 3px 8px; border-radius: 6px; font-size: 0.68rem; white-space: nowrap; color: #bae6fd;
+    background: rgba(0, 25, 45, 0.9); border: 1px solid var(--cyan-dim);
+    padding: 3px 8px; border-radius: 6px; font-size: 0.66rem; white-space: nowrap; color: #bae6fd;
   }
 
   #chat {
-    flex: 1; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px;
+    flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px;
   }
   .msg {
     max-width: 85%; padding: 9px 13px; border-radius: 14px; font-size: 0.88rem; line-height: 1.4;
@@ -463,7 +546,7 @@ async def index():
 </div>
 
 <div class="quick-bar">
-  <button class="chip" onclick="sendQuick('Explique-moi le fonctionnement d\\'un réacteur Arc')">🧬 Schéma 3D</button>
+  <button class="chip" onclick="sendQuick('Explique-moi le fonctionnement d\\'un moteur à réaction')">🧬 Schéma 3D</button>
   <button class="chip" onclick="triggerIncomingCall()">📲 Incoming Call</button>
   <button class="chip" onclick="sendQuick('Lis mes 3 derniers mails')">📧 Mails</button>
   <button class="chip" onclick="sendQuick('Envoie un message WhatsApp')">💬 WhatsApp</button>
@@ -474,11 +557,20 @@ async def index():
   <div class="holo-hud-top">
     <div id="holoTitle" class="holo-title">HOLOGRAPHIC PROJECTION</div>
     <div class="holo-controls">
-      <button id="explodeBtn" class="holo-btn" onclick="toggleExplodeView()">💥 Éclater</button>
+      <button id="tabWebBtn" class="holo-btn" onclick="switchHoloTab('web')">📐 Plan</button>
+      <button id="tab3dBtn" class="holo-btn active" onclick="switchHoloTab('3d')">🧊 3D</button>
+      <button id="tabFlowBtn" class="holo-btn" onclick="switchHoloTab('flow')">⚡ Flux</button>
+      <button id="explodeBtn" class="holo-btn" onclick="toggleExplodeView()">💥</button>
       <button class="holo-btn" onclick="closeHologram()">✕</button>
     </div>
   </div>
-  <canvas id="holoCanvas"></canvas>
+  <div class="holo-body">
+    <canvas id="holoCanvas"></canvas>
+    <div id="holoWebView">
+      <img id="holoWebImg" src="" alt="Holographic Blueprint">
+      <div id="holoWebCaption"></div>
+    </div>
+  </div>
   <div id="holoLabels"></div>
 </div>
 
@@ -511,7 +603,9 @@ async def index():
   let analyser = null;
   let vadInterval = null;
 
-  /* --- MOTEUR HOLOGRAPHIQUE 3D & FLUX NATIF --- */
+  /* --- MOTEUR HOLOGRAPHIQUE (BLUEPRINT WEB + 3D SUR MESURE + FLUX) --- */
+  let currentHolo = null;
+  let activeHoloTab = "3d";
   let holoAnimId = null;
   let isExploded = false;
   let explodeFactor = 0;
@@ -537,42 +631,86 @@ async def index():
 
   function toggleExplodeView() {
     isExploded = !isExploded;
-    document.getElementById("explodeBtn").textContent = isExploded ? "🧲 Assembler" : "💥 Éclater";
+    document.getElementById("explodeBtn").classList.toggle("active", isExploded);
   }
 
   function renderHologram(holo) {
+    currentHolo = holo;
     const stage = document.getElementById("holoStage");
-    const labelsEl = document.getElementById("holoLabels");
     document.getElementById("holoTitle").textContent = holo.title || "PROJECTION HOLOGRAPHIQUE";
     stage.classList.add("visible");
-    labelsEl.innerHTML = "";
+
+    const webBtn = document.getElementById("tabWebBtn");
+    if (holo.web_image) {
+      webBtn.style.display = "inline-block";
+      document.getElementById("holoWebImg").src = holo.web_image;
+      document.getElementById("holoWebCaption").textContent = holo.web_caption || "";
+    } else {
+      webBtn.style.display = "none";
+    }
+
+    isExploded = false;
+    explodeFactor = 0;
+    document.getElementById("explodeBtn").classList.remove("active");
+
+    // Si une image technique web a été trouvée, on l'affiche en priorité ou selon le mode
+    const initialTab = holo.web_image ? "web" : (holo.mode === "flow" ? "flow" : "3d");
+    switchHoloTab(initialTab);
+  }
+
+  function switchHoloTab(tab) {
+    if (!currentHolo) return;
+    activeHoloTab = tab;
     if (holoAnimId) cancelAnimationFrame(holoAnimId);
 
-    holoCanvas.width = stage.clientWidth || 340;
-    holoCanvas.height = stage.clientHeight || 240;
+    document.getElementById("tabWebBtn").classList.toggle("active", tab === "web");
+    document.getElementById("tab3dBtn").classList.toggle("active", tab === "3d");
+    document.getElementById("tabFlowBtn").classList.toggle("active", tab === "flow");
+    document.getElementById("explodeBtn").style.display = (tab === "3d") ? "inline-block" : "none";
+
+    const webView = document.getElementById("holoWebView");
+    const labelsEl = document.getElementById("holoLabels");
+    labelsEl.innerHTML = "";
+
+    if (tab === "web") {
+      holoCanvas.style.display = "none";
+      webView.style.display = "flex";
+      (currentHolo.parts || []).forEach(p => {
+        const tag = document.createElement("div");
+        tag.className = "holo-tag";
+        tag.textContent = `◈ ${p.name}`;
+        labelsEl.appendChild(tag);
+      });
+      return;
+    }
+
+    webView.style.display = "none";
+    holoCanvas.style.display = "block";
+    const bodyEl = document.querySelector(".holo-body");
+    holoCanvas.width = bodyEl.clientWidth || 340;
+    holoCanvas.height = bodyEl.clientHeight || 205;
     const ctx = holoCanvas.getContext("2d");
 
-    if (holo.type === "flow") {
-      document.getElementById("explodeBtn").style.display = "none";
-      const nodes = holo.nodes || [];
+    if (tab === "flow") {
+      const nodes = currentHolo.nodes || [];
       nodes.forEach((n, i) => {
         const tag = document.createElement("div");
         tag.className = "holo-tag";
-        tag.textContent = `${i + 1}. ${n.label}${n.sub ? " : " + n.sub : ""}`;
+        tag.textContent = `${n.label}${n.sub ? " — " + n.sub : ""}`;
         labelsEl.appendChild(tag);
       });
       let t = 0;
       function loopFlow() {
         ctx.clearRect(0, 0, holoCanvas.width, holoCanvas.height);
-        t += 0.03;
+        t += 0.025;
         const nCount = Math.max(nodes.length, 1);
         const pts = nodes.map((n, i) => ({
-          x: ((i + 0.7) / (nCount + 0.4)) * holoCanvas.width,
-          y: holoCanvas.height * 0.52 + Math.sin(i * 1.5 + t) * 14,
+          x: ((i + 0.65) / (nCount + 0.3)) * holoCanvas.width,
+          y: holoCanvas.height * 0.54 + Math.sin(i * 1.4 + t) * 14,
           label: n.label || ("Étape " + (i + 1))
         }));
         for (let i = 0; i < pts.length - 1; i++) {
-          ctx.strokeStyle = "rgba(0, 229, 255, 0.4)";
+          ctx.strokeStyle = "rgba(0, 229, 255, 0.45)";
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(pts[i].x, pts[i].y);
@@ -589,29 +727,25 @@ async def index():
           ctx.strokeStyle = "#00e5ff";
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 18 + Math.sin(t * 2 + idx) * 2.5, 0, Math.PI * 2);
+          ctx.arc(pt.x, pt.y, 17 + Math.sin(t * 2 + idx) * 2.5, 0, Math.PI * 2);
           ctx.stroke();
           ctx.fillStyle = "rgba(0, 229, 255, 0.18)";
           ctx.fill();
           ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 11px monospace";
+          ctx.font = "bold 10px monospace";
           ctx.textAlign = "center";
-          ctx.fillText(pt.label.slice(0, 14), pt.x, pt.y - 25);
+          ctx.fillText(pt.label.slice(0, 15), pt.x, pt.y - 24);
         });
         holoAnimId = requestAnimationFrame(loopFlow);
       }
       loopFlow();
     } else {
-      document.getElementById("explodeBtn").style.display = "inline-block";
-      isExploded = false;
-      explodeFactor = 0;
-      document.getElementById("explodeBtn").textContent = "💥 Éclater";
-      const parts = holo.parts || [];
-      parts.forEach((p, i) => {
+      const parts = currentHolo.parts || [];
+      parts.forEach(p => {
         const tag = document.createElement("div");
         tag.className = "holo-tag";
         tag.style.borderColor = p.color || "#00e5ff";
-        tag.textContent = `◈ ${p.name || "Module " + (i + 1)}`;
+        tag.textContent = `◈ ${p.name}`;
         labelsEl.appendChild(tag);
       });
 
@@ -622,27 +756,22 @@ async def index():
         const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
         const y2 = y * cosX - z1 * sinX;
         const z2 = z1 * cosX + y * sinX;
-        const scale = 260 / (260 + z2);
-        return {
-          x: holoCanvas.width / 2 + x1 * scale,
-          y: holoCanvas.height / 2 + y2 * scale,
-          scale
-        };
+        const scale = 250 / (250 + z2);
+        return { x: holoCanvas.width / 2 + x1 * scale, y: holoCanvas.height / 2 + y2 * scale, scale };
       }
 
       function loop3D() {
         ctx.clearRect(0, 0, holoCanvas.width, holoCanvas.height);
         if (!dragging) rotY += 0.015;
-        const targetExp = isExploded ? 1.8 : 0;
+        const targetExp = isExploded ? 1.7 : 0;
         explodeFactor += (targetExp - explodeFactor) * 0.1;
 
-        // Grille holographique au sol
-        ctx.strokeStyle = "rgba(0, 229, 255, 0.16)";
+        ctx.strokeStyle = "rgba(0, 229, 255, 0.15)";
         ctx.lineWidth = 1;
         for (let g = -60; g <= 60; g += 30) {
-          const p1 = project3D(g, 65, -60), p2 = project3D(g, 65, 60);
+          const p1 = project3D(g, 55, -60), p2 = project3D(g, 55, 60);
           ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-          const p3 = project3D(-60, 65, g), p4 = project3D(60, 65, g);
+          const p3 = project3D(-60, 55, g), p4 = project3D(60, 55, g);
           ctx.beginPath(); ctx.moveTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y); ctx.stroke();
         }
 
@@ -650,47 +779,54 @@ async def index():
         parts.forEach((part, idx) => {
           const base = part.pos || [0, 0, 0];
           const angle = (idx / Math.max(parts.length, 1)) * Math.PI * 2;
-          const dx = (base[0] !== 0 || base[1] !== 0 || base[2] !== 0) ? base[0] * 0.6 : Math.cos(angle) * 28;
-          const dy = (base[1] !== 0) ? base[1] * 0.6 : (idx % 2 === 0 ? -22 : 22);
-          const dz = (base[2] !== 0) ? base[2] * 0.6 : Math.sin(angle) * 28;
+          const dx = (base[0] !== 0 || base[1] !== 0 || base[2] !== 0) ? base[0] * 0.65 : Math.cos(angle) * 26;
+          const dy = (base[1] !== 0) ? base[1] * 0.65 : (idx % 2 === 0 ? -20 : 20);
+          const dz = (base[2] !== 0) ? base[2] * 0.65 : Math.sin(angle) * 26;
 
-          const px = base[0] + dx * explodeFactor;
-          const py = base[1] + dy * explodeFactor;
-          const pz = base[2] + dz * explodeFactor;
-          const proj = project3D(px, py, pz);
-          centers.push(proj);
+          const proj = project3D(base[0] + dx * explodeFactor, base[1] + dy * explodeFactor, base[2] + dz * explodeFactor);
+          centers.push({ proj, name: part.name || "" });
 
-          const r = (part.size || 24) * proj.scale;
+          const r = (part.size || 22) * proj.scale;
           ctx.strokeStyle = part.color || "#00e5ff";
           ctx.lineWidth = 2;
 
           if (part.shape === "ring") {
+            ctx.beginPath(); ctx.ellipse(proj.x, proj.y, r, r * 0.4, rotY, 0, Math.PI * 2); ctx.stroke();
+          } else if (part.shape === "cylinder") {
+            ctx.strokeRect(proj.x - r * 0.55, proj.y - r * 0.7, r * 1.1, r * 1.4);
+            ctx.beginPath(); ctx.ellipse(proj.x, proj.y - r * 0.7, r * 0.55, r * 0.2, 0, 0, Math.PI * 2); ctx.stroke();
+          } else if (part.shape === "pyramid") {
             ctx.beginPath();
-            ctx.ellipse(proj.x, proj.y, r, r * 0.42, rotY, 0, Math.PI * 2);
-            ctx.stroke();
+            ctx.moveTo(proj.x, proj.y - r * 0.85);
+            ctx.lineTo(proj.x - r * 0.75, proj.y + r * 0.65);
+            ctx.lineTo(proj.x + r * 0.75, proj.y + r * 0.65);
+            ctx.closePath(); ctx.stroke();
           } else if (part.shape === "cube") {
-            ctx.strokeRect(proj.x - r * 0.7, proj.y - r * 0.7, r * 1.4, r * 1.4);
-            ctx.strokeRect(proj.x - r * 0.45, proj.y - r * 0.45, r * 0.9, r * 0.9);
+            ctx.strokeRect(proj.x - r * 0.65, proj.y - r * 0.65, r * 1.3, r * 1.3);
           } else {
-            ctx.beginPath();
-            ctx.arc(proj.x, proj.y, r * 0.75, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.ellipse(proj.x, proj.y, r * 0.75, r * 0.28, 0, 0, Math.PI * 2);
-            ctx.stroke();
+            ctx.beginPath(); ctx.arc(proj.x, proj.y, r * 0.72, 0, Math.PI * 2); ctx.stroke();
+            ctx.beginPath(); ctx.ellipse(proj.x, proj.y, r * 0.72, r * 0.26, 0, 0, Math.PI * 2); ctx.stroke();
           }
         });
 
-        // Liaisons énergétiques entre les pièces
         ctx.strokeStyle = "rgba(0, 255, 136, 0.35)";
         ctx.setLineDash([4, 4]);
         for (let i = 0; i < centers.length - 1; i++) {
           ctx.beginPath();
-          ctx.moveTo(centers[0].x, centers[0].y);
-          ctx.lineTo(centers[i + 1].x, centers[i + 1].y);
+          ctx.moveTo(centers[i].proj.x, centers[i].proj.y);
+          ctx.lineTo(centers[i + 1].proj.x, centers[i + 1].proj.y);
           ctx.stroke();
         }
         ctx.setLineDash([]);
+
+        // Étiquettes flottantes directement reliées aux pièces 3D
+        centers.forEach((c, idx) => {
+          const offsetY = (idx % 2 === 0) ? -14 : 18;
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 9px monospace";
+          ctx.textAlign = "center";
+          ctx.fillText(c.name.slice(0, 16), c.proj.x, c.proj.y + offsetY);
+        });
 
         holoAnimId = requestAnimationFrame(loop3D);
       }
