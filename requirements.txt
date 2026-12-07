@@ -6,5 +6,4 @@ duckduckgo-search
 requests
 beautifulsoup4
 python-multipart
-pypdf
-python-docx
+Pillow
